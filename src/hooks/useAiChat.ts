@@ -76,13 +76,19 @@ export function useAiChat(config: AiChatConfig, agent?: AiAgentRunner) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const initialChats = chatsRef.current;
     idbGetAllAiChats()
       .then(list => {
+        if (cancelled || chatsRef.current !== initialChats) return;
         chatsRef.current = list;
         setChats(list);
         if (list.length > 0) setActiveChatId(list[0].id);
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(

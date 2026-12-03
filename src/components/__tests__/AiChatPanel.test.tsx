@@ -66,6 +66,25 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof AiChatPanel>
 }
 
 describe("AiChatPanel", () => {
+  it("submits a typed message by clicking send", () => {
+    const onSend = vi.fn();
+    renderPanel({ onSend });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "你好" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(onSend).toHaveBeenCalledWith("你好", null);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+  });
+
+  it("explains why a message cannot send while the previous request is running", () => {
+    const onSend = vi.fn();
+    renderPanel({ onSend, streaming: true });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "新消息" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("上一条消息仍在处理中");
+    expect(screen.getByRole("textbox")).toHaveValue("新消息");
+  });
+
   it("analyzes an explicitly chosen note range even without an open editor", () => {
     const onSend = vi.fn();
     const getNoteContext = vi.fn();

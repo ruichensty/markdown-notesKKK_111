@@ -152,6 +152,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
   } = props;
 
   const [input, setInput] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [contextMode, setContextMode] = useState<ContextSelection>("none");
   const [noteReference, setNoteReference] = useState<AiNoteReference | null>(null);
@@ -299,12 +300,12 @@ export function AiChatPanel(props: AiChatPanelProps) {
       context = readContext(contextMode);
     } catch (error) {
       setContextInfo(null);
-      setActionMessage(error instanceof Error ? error.message : String(error));
+      setSendError(error instanceof Error ? error.message : String(error));
       return { valid: false, value: null };
     }
     if (!context) {
       setContextInfo(null);
-      setActionMessage(
+      setSendError(
         contextMode === "selection" ? "请先在编辑器中选择一段文字" : "当前没有可引用的笔记内容"
       );
       return { valid: false, value: null };
@@ -314,6 +315,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
   };
 
   const handleContextModeChange = (mode: ContextSelection) => {
+    setSendError(null);
     setContextMode(mode);
     setContextPreviewOpen(false);
     setActionMessage(null);
@@ -333,6 +335,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
   };
 
   const handleReferenceChange = (reference: AiNoteReference) => {
+    setSendError(null);
     setNoteReference(reference);
     try {
       setContextInfo(readContext("reference", reference));
@@ -356,7 +359,12 @@ export function AiChatPanel(props: AiChatPanelProps) {
 
   const handleSend = () => {
     const text = input.trim();
-    if (!text || streaming) return;
+    setSendError(null);
+    if (!text || keyMissing) return;
+    if (streaming) {
+      setSendError("上一条消息仍在处理中，请先点击“停止生成”，再发送新消息。");
+      return;
+    }
     const context = resolveContext();
     if (!context.valid) return;
     followOutputRef.current = true;
@@ -1051,8 +1059,9 @@ export function AiChatPanel(props: AiChatPanelProps) {
             type="button"
             className="ai-chat-send"
             onClick={handleSend}
-            disabled={keyMissing || !input.trim() || streaming}
-            title="发送"
+            disabled={keyMissing || !input.trim()}
+            title={keyMissing ? "请先配置 API Key" : streaming ? "上一条消息仍在处理中" : "发送"}
+            aria-label="发送消息"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path
@@ -1063,6 +1072,11 @@ export function AiChatPanel(props: AiChatPanelProps) {
             </svg>
           </button>
         </div>
+        {sendError && (
+          <p className="ai-model-error" role="alert">
+            {sendError}
+          </p>
+        )}
       </div>
     </div>
   );
