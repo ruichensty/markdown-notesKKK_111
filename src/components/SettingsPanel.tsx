@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, memo } from "react";
+import { useState, useEffect, useRef, useCallback, memo, type TransitionEvent } from "react";
 import type { Settings } from "@hooks/useSettings";
 import type { AiProviderId } from "@types";
 import { AI_PROVIDER_PRESETS, getPreset } from "@utils/aiClient";
@@ -93,7 +93,7 @@ function SettingsPanelBase({
   onBeforeDataReplace,
 }: SettingsPanelProps) {
   const [visible, setVisible] = useState(false);
-  const [rendered, setRendered] = useState(false);
+  const [rendered, setRendered] = useState(isOpen);
   const [ttsVoices, setTtsVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [quickPromptLabel, setQuickPromptLabel] = useState("");
   const [quickPromptText, setQuickPromptText] = useState("");
@@ -129,9 +129,9 @@ function SettingsPanelBase({
   const avatarImageInputRef = useRef<HTMLInputElement>(null);
   const aiUiThemeInputRef = useRef<HTMLInputElement>(null);
   const aiProviderRef = useRef<HTMLSelectElement>(null);
-  const close = () => {
+  const close = useCallback(() => {
     if (!backupLock.current) onClose();
-  };
+  }, [onClose]);
   const { dialogRef, titleId } = useDialogA11y({ open: rendered, onClose: close });
 
   const [prevOpen, setPrevOpen] = useState(isOpen);
@@ -173,16 +173,24 @@ function SettingsPanelBase({
 
   useEffect(() => {
     if (isOpen) {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
+      let secondFrame = 0;
+      const firstFrame = requestAnimationFrame(() => {
+        secondFrame = requestAnimationFrame(() => {
           setVisible(true);
         });
       });
+      return () => {
+        cancelAnimationFrame(firstFrame);
+        cancelAnimationFrame(secondFrame);
+      };
     }
-  }, [isOpen]);
+    if (!rendered) return;
+    const timeout = window.setTimeout(() => setRendered(false), 350);
+    return () => window.clearTimeout(timeout);
+  }, [isOpen, rendered]);
 
-  const handleTransitionEnd = () => {
-    if (!visible) {
+  const handleTransitionEnd = (event: TransitionEvent<HTMLDivElement>) => {
+    if (!isOpen && event.target === event.currentTarget && event.propertyName === "transform") {
       setRendered(false);
     }
   };
@@ -401,7 +409,10 @@ function SettingsPanelBase({
 
   return (
     <div className="fixed inset-0 z-[11000]">
-      <div className="fixed inset-0 bg-black/30" onClick={close} />
+      <div
+        className={`fixed inset-0 bg-black/30 transition-opacity duration-300 ${visible ? "opacity-100" : "opacity-0"}`}
+        onClick={close}
+      />
       <div
         ref={dialogRef}
         role="dialog"
