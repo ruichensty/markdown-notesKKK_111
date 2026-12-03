@@ -23,6 +23,7 @@ import { ACCENT_PRESETS } from "../constants/accents";
 import { FONT_FAMILY_PRESETS } from "../constants/fonts";
 import { useDialogA11y } from "@hooks";
 import { AvatarRenderer } from "./avatar/AvatarRenderer";
+import { AiModelPicker } from "./AiModelPicker";
 import type { AvatarMode, AvatarSkin, BuiltInAiUiStyle } from "@types";
 
 const HOME_LAYOUTS = [
@@ -74,6 +75,7 @@ const AI_UI_STYLES: {
 
 interface SettingsPanelProps {
   isOpen: boolean;
+  initialSection?: "ai";
   onClose: () => void;
   settings: Settings;
   onUpdate: (updates: Partial<Settings>) => void;
@@ -83,6 +85,7 @@ interface SettingsPanelProps {
 
 function SettingsPanelBase({
   isOpen,
+  initialSection,
   onClose,
   settings,
   onUpdate,
@@ -125,6 +128,7 @@ function SettingsPanelBase({
   const backupInputRef = useRef<HTMLInputElement>(null);
   const avatarImageInputRef = useRef<HTMLInputElement>(null);
   const aiUiThemeInputRef = useRef<HTMLInputElement>(null);
+  const aiProviderRef = useRef<HTMLSelectElement>(null);
   const close = () => {
     if (!backupLock.current) onClose();
   };
@@ -182,6 +186,15 @@ function SettingsPanelBase({
       setRendered(false);
     }
   };
+
+  useEffect(() => {
+    if (!isOpen || !visible || initialSection !== "ai") return;
+    const frame = requestAnimationFrame(() => {
+      aiProviderRef.current?.focus({ preventScroll: true });
+      aiProviderRef.current?.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isOpen, visible, initialSection]);
 
   const downloadBackup = (result: BackupResult) => {
     const url = URL.createObjectURL(result.blob);
@@ -1313,8 +1326,15 @@ function SettingsPanelBase({
               </div>
 
               <div>
-                <label className="block text-[10px] text-muted-foreground mb-1">服务商</label>
+                <label
+                  htmlFor="ai-provider"
+                  className="block text-[10px] text-muted-foreground mb-1"
+                >
+                  服务商
+                </label>
                 <select
+                  id="ai-provider"
+                  ref={aiProviderRef}
                   className="settings-ai-select"
                   value={settings.aiProvider}
                   onChange={e => {
@@ -1378,17 +1398,12 @@ function SettingsPanelBase({
                 )}
               </div>
 
-              <div>
-                <label className="block text-[10px] text-muted-foreground mb-1">模型名称</label>
-                <input
-                  type="text"
-                  className="settings-ai-input"
-                  value={settings.aiModel}
-                  onChange={e => handleChange("aiModel", e.target.value)}
-                  placeholder="glm-4-flash"
-                  spellCheck={false}
-                />
-              </div>
+              <AiModelPicker
+                baseUrl={settings.aiApiBaseUrl}
+                apiKey={settings.aiApiKey}
+                model={settings.aiModel}
+                onChange={model => handleChange("aiModel", model)}
+              />
 
               <div className="flex items-center justify-between">
                 <span className="text-[10px] text-muted-foreground">机器人位置</span>

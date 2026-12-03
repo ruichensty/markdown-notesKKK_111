@@ -68,6 +68,66 @@ export interface StreamAiOptions {
   onDelta: (text: string) => void;
 }
 
+export function buildAiCompletionUrl(baseUrl: string, useProxy = import.meta.env.DEV): string {
+  return buildAiApiUrl(baseUrl, "chat/completions", useProxy);
+}
+
+export function buildAiApiUrl(
+  baseUrl: string,
+  endpoint: "chat/completions" | "models",
+  useProxy = import.meta.env.DEV
+): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  const provider = AI_PROVIDER_PRESETS.find(preset => preset.baseUrl === normalized);
+  if (useProxy && provider?.baseUrl) {
+    return `/api/ai/${provider.id}/${endpoint}`;
+  }
+  return `${normalized}/${endpoint}`;
+}
+
+export async function fetchAiModels(options: {
+  baseUrl: string;
+  apiKey: string;
+  signal: AbortSignal;
+}): Promise<string[]> {
+  const { baseUrl, apiKey, signal } = options;
+  if (!baseUrl.trim() || !apiKey.trim())
+    throw new AiClientError("noKey", "请先填写 API 地址和 API Key");
+  try {
+    const response = await fetch(buildAiApiUrl(baseUrl, "models"), {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey.trim()}` },
+      signal,
+    });
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
+      throw new AiClientError(
+        "server",
+        "此地址暂不支持获取模型列表，可继续使用已配置模型，或检查 API 地址"
+      );
+    }
+    await ensureAiResponseOk(response);
+    const result: unknown = await response.json();
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("data" in result) ||
+      !Array.isArray(result.data)
+    ) {
+      throw new AiClientError("server", "服务商返回的模型列表格式不兼容，原模型配置已保留");
+    }
+    const ids = result.data.flatMap((item: unknown) => {
+      if (!item || typeof item !== "object" || !("id" in item)) return [];
+      return typeof item.id === "string" && item.id.trim() ? [item.id.trim()] : [];
+    });
+    const models = [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+    if (!models.length)
+      throw new AiClientError("server", "此 Key 未返回可用模型，原模型配置已保留");
+    return models;
+  } catch (error) {
+    throw classifyError(error);
+  }
+}
+
 export function classifyError(error: unknown): AiClientError {
   if (error instanceof AiClientError) return error;
   if (error instanceof DOMException && error.name === "AbortError") {
@@ -82,8 +142,11 @@ export function classifyError(error: unknown): AiClientError {
   return new AiClientError("unknown", error instanceof Error ? error.message : String(error));
 }
 
-export async function streamAiCompletion(options: StreamAiOptions): Promise<string> {
-  const { baseUrl, apiKey, model, messages, signal, onDelta } = options;
+export async function requestAiResponse(
+  options: Omit<StreamAiOptions, "onDelta">,
+  extra: Record<string, unknown>
+): Promise<Response> {
+  const { baseUrl, apiKey, model, messages, signal } = options;
 
   if (!apiKey.trim()) {
     throw new AiClientError("noKey", "尚未配置 API Key，请在设置中填写");
@@ -94,7 +157,7 @@ export async function streamAiCompletion(options: StreamAiOptions): Promise<stri
 
   let response: Response;
   try {
-    response = await fetch(`${baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+    response = await fetch(buildAiCompletionUrl(baseUrl), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -103,7 +166,7 @@ export async function streamAiCompletion(options: StreamAiOptions): Promise<stri
       body: JSON.stringify({
         model,
         messages,
-        stream: true,
+        ...extra,
       }),
       signal,
     });
@@ -111,6 +174,11 @@ export async function streamAiCompletion(options: StreamAiOptions): Promise<stri
     throw classifyError(error);
   }
 
+  await ensureAiResponseOk(response);
+  return response;
+}
+
+async function ensureAiResponseOk(response: Response): Promise<void> {
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
     try {
@@ -130,7 +198,11 @@ export async function streamAiCompletion(options: StreamAiOptions): Promise<stri
     }
     throw new AiClientError("unknown", detail);
   }
+}
 
+export async function streamAiCompletion(options: StreamAiOptions): Promise<string> {
+  const { onDelta } = options;
+  const response = await requestAiResponse(options, { stream: true });
   const body = response.body;
   if (!body) {
     throw new AiClientError("unknown", "响应没有内容流");

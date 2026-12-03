@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiChatPanel, type TtsPanelConfig } from "../AiChatPanel";
 import type { SpeechController } from "@hooks/useSpeech";
 import type { AiChat } from "@types";
@@ -66,6 +66,103 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof AiChatPanel>
 }
 
 describe("AiChatPanel", () => {
+  it("analyzes an explicitly chosen note range even without an open editor", () => {
+    const onSend = vi.fn();
+    const getNoteContext = vi.fn();
+    renderPanel({ noteTitle: null, onSend, getNoteContext, getReferenceNotes: () => [{ id: "n2", title: "指定笔记", content: "第一行\n所选内容\n其他内容" }] });
+    fireEvent.change(screen.getByLabelText("选择发送给 AI 的笔记范围"), { target: { value: "reference" } });
+    fireEvent.change(screen.getByLabelText("选择要分析的笔记"), { target: { value: "n2" } });
+    fireEvent.change(screen.getByLabelText("指定笔记的分析范围"), { target: { value: "lines" } });
+    fireEvent.change(screen.getByLabelText("分析起始行"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("分析结束行"), { target: { value: "2" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "分析这部分" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("分析这部分", expect.objectContaining({ noteId: "n2", content: "所选内容" }));
+    expect(getNoteContext).not.toHaveBeenCalled();
+  });
+
+  it("revalidates a reference at send time instead of sending a deleted note snapshot", () => {
+    const onSend = vi.fn();
+    let notes = [{ id: "n2", title: "指定笔记", content: "正文" }];
+    renderPanel({ onSend, getReferenceNotes: () => notes });
+    fireEvent.change(screen.getByLabelText("选择发送给 AI 的笔记范围"), { target: { value: "reference" } });
+    fireEvent.change(screen.getByLabelText("选择要分析的笔记"), { target: { value: "n2" } });
+    notes = [];
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "分析正文" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByText(/所选笔记不存在/)).toBeInTheDocument();
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("expands and restores the panel without losing the input draft", () => {
+    renderPanel();
+    const panel = screen.getByRole("dialog", { name: "AI 助手" });
+    const width = Number.parseFloat(panel.style.width);
+    const height = Number.parseFloat(panel.style.height);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "尚未发送的任务" } });
+    fireEvent.click(screen.getByRole("button", { name: "展开对话框" }));
+    expect(Number.parseFloat(panel.style.width)).toBeGreaterThan(width);
+    expect(Number.parseFloat(panel.style.height)).toBeGreaterThanOrEqual(height);
+    expect(screen.getByRole("button", { name: "还原对话框" })).toHaveAttribute("aria-pressed", "true");
+    expect(input).toHaveValue("尚未发送的任务");
+    fireEvent.click(screen.getByRole("button", { name: "还原对话框" }));
+    expect(Number.parseFloat(panel.style.width)).toBe(width);
+    expect(Number.parseFloat(panel.style.height)).toBe(height);
+    expect(input).toHaveValue("尚未发送的任务");
+  });
+
+  it("keeps both panel sizes inside the visual viewport, including keyboard offsets", () => {
+    vi.stubGlobal("visualViewport", { width: 320, height: 420, offsetLeft: 15, offsetTop: 180, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    renderPanel({ anchor: { x: 900, y: 1200 } });
+    const panel = screen.getByRole("dialog", { name: "AI 助手" });
+    for (let i = 0; i < 2; i++) {
+      const { left, top, width, height } = panel.style;
+      expect(Number.parseFloat(left)).toBeGreaterThanOrEqual(15);
+      expect(Number.parseFloat(top)).toBeGreaterThanOrEqual(180);
+      expect(Number.parseFloat(left) + Number.parseFloat(width)).toBeLessThanOrEqual(335);
+      expect(Number.parseFloat(top) + Number.parseFloat(height)).toBeLessThanOrEqual(600);
+      if (i === 0) fireEvent.click(screen.getByRole("button", { name: "展开对话框" }));
+    }
+  });
+
+  it("offers explicit note library access through the Agent switch", () => {
+    const setEnabled = vi.fn();
+    renderPanel({ agent: { enabled: false, setEnabled, steps: [], pendingChange: null, decide: vi.fn() } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "笔记 Agent" }));
+    expect(setEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("shows complete proposed content and requires explicit save confirmation", () => {
+    const decide = vi.fn();
+    const content = "完整预览内容".repeat(150);
+    renderPanel({ agent: {
+      enabled: true, setEnabled: vi.fn(), steps: [{ label: "创建笔记", status: "running" }],
+      pendingChange: { noteId: null, before: null, title: "待办", content }, decide,
+    } });
+    expect(screen.getByText(content)).toBeInTheDocument();
+    expect(decide).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(decide).toHaveBeenCalledWith(true);
+  });
+
+  it("allows cancelling an Agent change and stopping the task", () => {
+    const decide = vi.fn();
+    const onStop = vi.fn();
+    renderPanel({ streaming: true, onStop, agent: {
+      enabled: true, setEnabled: vi.fn(), steps: [],
+      pendingChange: { noteId: null, before: null, title: "草稿", content: "正文" }, decide,
+    } });
+    expect(screen.getByRole("checkbox", { name: "笔记 Agent" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "新建会话" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "取消此次操作" }));
+    expect(decide).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }));
+    expect(onStop).toHaveBeenCalledOnce();
+  });
+
   it("requires explicit consent before a note prompt can send note content", () => {
     const onSend = vi.fn();
     renderPanel({

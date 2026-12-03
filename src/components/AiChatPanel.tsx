@@ -12,6 +12,10 @@ import type {
 } from "@types";
 import type { SpeechController } from "@hooks/useSpeech";
 import type { AiQuickPrompt } from "../constants/aiPrompts";
+import type { NoteAgentPanelState } from "@hooks/useNoteAgent";
+import type { AgentNote } from "@utils/noteAgent";
+import { buildNoteReferenceContext, type AiNoteReference } from "@utils/aiNoteReference";
+import { AiNoteReferencePicker } from "./AiNoteReferencePicker";
 
 export interface TtsPanelConfig {
   engine: "browser" | "api";
@@ -21,6 +25,8 @@ export interface TtsPanelConfig {
 }
 
 interface AiChatPanelProps {
+  getReferenceNotes?: () => AgentNote[];
+  agent?: NoteAgentPanelState;
   anchor: { x: number; y: number };
   noteTitle: string | null;
   keyMissing: boolean;
@@ -50,11 +56,11 @@ interface AiChatPanelProps {
   onOpenSettings: () => void;
 }
 
-const PANEL_WIDTH = 348;
-const PANEL_MAX_HEIGHT = 520;
+const PANEL_WIDTH = 480;
+const PANEL_MAX_HEIGHT = 680;
 const VIEWPORT_MARGIN = 8;
 const BOTTOM_THRESHOLD = 56;
-type ContextSelection = "none" | AiNoteContextMode;
+type ContextSelection = "none" | "reference" | AiNoteContextMode;
 
 interface ViewportBounds {
   width: number;
@@ -90,20 +96,25 @@ function getViewportBounds(): ViewportBounds {
 
 function panelStyle(
   anchor: { x: number; y: number },
-  viewport: ViewportBounds
+  viewport: ViewportBounds,
+  expanded: boolean
 ): React.CSSProperties {
   const right = viewport.left + viewport.width;
   const bottom = viewport.top + viewport.height;
-  const width = Math.max(0, Math.min(PANEL_WIDTH, viewport.width - VIEWPORT_MARGIN * 2));
-  const height = Math.max(0, Math.min(PANEL_MAX_HEIGHT, viewport.height - VIEWPORT_MARGIN * 2));
-  const left =
-    anchor.x > viewport.left + viewport.width / 2
-      ? Math.max(viewport.left + VIEWPORT_MARGIN, anchor.x - width - 12)
-      : Math.min(right - width - VIEWPORT_MARGIN, anchor.x + 68);
-  const top = Math.min(
-    Math.max(viewport.top + VIEWPORT_MARGIN, anchor.y - 40),
-    bottom - height - VIEWPORT_MARGIN
+  const margin = Math.max(0, Math.min(VIEWPORT_MARGIN, viewport.width / 2, viewport.height / 2));
+  const width = Math.max(0, Math.min(expanded ? 960 : PANEL_WIDTH, viewport.width - margin * 2));
+  const height = Math.max(
+    0,
+    Math.min(expanded ? 900 : PANEL_MAX_HEIGHT, viewport.height - margin * 2)
   );
+  const preferredLeft =
+    anchor.x > viewport.left + viewport.width / 2 ? anchor.x - width - 12 : anchor.x + 68;
+  const left = expanded
+    ? viewport.left + (viewport.width - width) / 2
+    : Math.max(viewport.left + margin, Math.min(right - width - margin, preferredLeft));
+  const top = expanded
+    ? viewport.top + (viewport.height - height) / 2
+    : Math.max(viewport.top + margin, Math.min(bottom - height - margin, anchor.y - 40));
   return { left, top, width, height };
 }
 
@@ -136,10 +147,14 @@ export function AiChatPanel(props: AiChatPanelProps) {
     onDeleteChat,
     onClose,
     onOpenSettings,
+    agent,
+    getReferenceNotes,
   } = props;
 
   const [input, setInput] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [contextMode, setContextMode] = useState<ContextSelection>("none");
+  const [noteReference, setNoteReference] = useState<AiNoteReference | null>(null);
   const [contextInfo, setContextInfo] = useState<AiNoteContext | null>(null);
   const [contextPreviewOpen, setContextPreviewOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -151,13 +166,22 @@ export function AiChatPanel(props: AiChatPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const agentDecisionRef = useRef<HTMLButtonElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const cancelDeleteButtonRef = useRef<HTMLButtonElement>(null);
   const cancelApplyButtonRef = useRef<HTMLButtonElement>(null);
   const followOutputRef = useRef(true);
   const { supported: ttsSupported, speakMessage, stop: stopSpeech, speechError } = speech;
   const autoReadKeysRef = useRef<Set<string>>(new Set());
-  const style = panelStyle(anchor, viewport);
+  useEffect(() => {
+    if (!agent?.pendingChange) return;
+    const frame = requestAnimationFrame(() => {
+      agentDecisionRef.current?.focus({ preventScroll: true });
+      agentDecisionRef.current?.scrollIntoView?.({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [agent?.pendingChange]);
+  const style = panelStyle(anchor, viewport, expanded);
 
   const messages = useMemo(() => activeChat?.messages ?? [], [activeChat]);
   const ttsAvailable = ttsSupported || tts.engine === "api";
@@ -218,7 +242,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
   useLayoutEffect(() => {
     const list = listRef.current;
     if (list && followOutputRef.current) list.scrollTop = list.scrollHeight;
-  }, [activeChat?.messages, streaming]);
+  }, [activeChat?.messages, streaming, expanded, viewport]);
 
   const lastAssistantStreaming =
     streaming && messages.length > 0 && messages[messages.length - 1].role === "assistant";
@@ -259,9 +283,25 @@ export function AiChatPanel(props: AiChatPanelProps) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [noteApplyPreview]);
 
+  const readContext = (mode: Exclude<ContextSelection, "none">, reference = noteReference) => {
+    if (mode !== "reference") return getNoteContext(mode);
+    if (!reference) throw new Error("请先选择要分析的笔记");
+    return buildNoteReferenceContext(
+      getReferenceNotes?.().find(note => note.id === reference.noteId),
+      reference
+    );
+  };
+
   const resolveContext = (): { valid: boolean; value: AiNoteContext | null } => {
     if (contextMode === "none") return { valid: true, value: null };
-    const context = getNoteContext(contextMode);
+    let context: AiNoteContext | null;
+    try {
+      context = readContext(contextMode);
+    } catch (error) {
+      setContextInfo(null);
+      setActionMessage(error instanceof Error ? error.message : String(error));
+      return { valid: false, value: null };
+    }
     if (!context) {
       setContextInfo(null);
       setActionMessage(
@@ -281,10 +321,25 @@ export function AiChatPanel(props: AiChatPanelProps) {
       setContextInfo(null);
       return;
     }
-    const context = getNoteContext(mode);
-    setContextInfo(context);
-    if (!context) {
-      setActionMessage(mode === "selection" ? "请先在编辑器中选择一段文字" : "无法读取当前笔记");
+    try {
+      const context = readContext(mode);
+      setContextInfo(context);
+      if (!context)
+        setActionMessage(mode === "selection" ? "请先在编辑器中选择一段文字" : "无法读取当前笔记");
+    } catch (error) {
+      setContextInfo(null);
+      setActionMessage(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleReferenceChange = (reference: AiNoteReference) => {
+    setNoteReference(reference);
+    try {
+      setContextInfo(readContext("reference", reference));
+      setActionMessage(null);
+    } catch (error) {
+      setContextInfo(null);
+      setActionMessage(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -412,7 +467,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
   return (
     <div
       id="ai-assistant-dialog"
-      className={`ai-chat-panel ai-ui--${uiStyle}`}
+      className={`ai-chat-panel ai-ui--${uiStyle}${expanded ? " ai-chat-panel--expanded" : ""}`}
       style={{ ...themeStyle, ...style }}
       role="dialog"
       aria-labelledby="ai-chat-title"
@@ -430,12 +485,53 @@ export function AiChatPanel(props: AiChatPanelProps) {
           AI 助手
         </div>
         <div className="ai-chat-header-actions">
+          <button
+            type="button"
+            className="ai-chat-select ai-chat-size-btn"
+            onClick={() => setExpanded(current => !current)}
+            title={expanded ? "还原对话框" : "展开对话框"}
+            aria-label={expanded ? "还原对话框" : "展开对话框"}
+            aria-pressed={expanded}
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              aria-hidden="true"
+            >
+              {expanded ? (
+                <path
+                  d="M6 2v4H2m8 8v-4h4M6 6 2 2m8 8 4 4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : (
+                <path
+                  d="M2 6V2h4m8 8v4h-4M2 2l4 4m8 8-4-4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+            </svg>
+            {expanded ? "收起" : "展开"}
+          </button>
+          <button
+            type="button"
+            className="ai-chat-select"
+            onClick={onOpenSettings}
+            title="切换 AI 服务商、API Key 和模型"
+            aria-label="AI 设置"
+          >
+            设置
+          </button>
           {chats.length > 0 && (
             <select
               className="ai-chat-select"
               value={activeChatId ?? ""}
               onChange={e => handleSelectChat(e.target.value)}
               aria-label="切换会话"
+              disabled={streaming && agent?.enabled}
             >
               {activeChatId === null && (
                 <option value="" disabled>
@@ -455,6 +551,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
             onClick={handleNewChat}
             title="新会话"
             aria-label="新建会话"
+            disabled={streaming && agent?.enabled}
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
               <path d="M8 3v10M13 8H3" strokeLinecap="round" />
@@ -468,6 +565,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
               onClick={() => requestDeleteChat(activeChat.id)}
               title="删除当前会话"
               aria-label="删除当前会话"
+              disabled={streaming && agent?.enabled}
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
                 <path d="M3 4.5h10M6.5 4.5V3h3v1.5M5 4.5l.6 8h4.8l.6-8" strokeLinecap="round" />
@@ -557,6 +655,68 @@ export function AiChatPanel(props: AiChatPanelProps) {
       )}
 
       <div className="ai-chat-list" ref={listRef} onScroll={handleListScroll}>
+        {agent && (
+          <div className="ai-agent-controls">
+            <label>
+              <input
+                type="checkbox"
+                checked={agent.enabled}
+                disabled={streaming}
+                onChange={event => agent.setEnabled(event.target.checked)}
+              />
+              笔记 Agent
+            </label>
+            <p>
+              {agent.enabled
+                ? contextMode !== "none"
+                  ? "本次仅分析所选范围，不读取其他笔记或修改内容。"
+                  : "已允许按任务搜索和读取笔记库，相关内容会发送给当前 AI 服务商。每次写入需要确认。"
+                : "开启后可用自然语言搜索、整理、新建和修改笔记。"}
+            </p>
+            {agent.steps.length > 0 && (
+              <ol className="ai-agent-steps" aria-label="Agent 执行过程" aria-live="polite">
+                {agent.steps.map((step, index) => (
+                  <li key={index} data-status={step.status}>
+                    <span>
+                      {index + 1}. {step.label}
+                    </span>
+                    <small>{step.status === "running" ? "执行中" : step.detail}</small>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {agent.pendingChange && (
+              <div className="ai-agent-preview" role="region" aria-label="Agent 笔记修改预览">
+                <strong>
+                  {agent.pendingChange.noteId ? "修改笔记" : "创建笔记"}：
+                  {agent.pendingChange.title}
+                </strong>
+                {agent.pendingChange.before && (
+                  <details>
+                    <summary>修改前：{agent.pendingChange.before.title}</summary>
+                    <pre>{agent.pendingChange.before.content}</pre>
+                  </details>
+                )}
+                <details open>
+                  <summary>{agent.pendingChange.noteId ? "修改后" : "新笔记内容"}</summary>
+                  <pre>{agent.pendingChange.content}</pre>
+                </details>
+                <div className="ai-note-apply-actions">
+                  <button ref={agentDecisionRef} type="button" onClick={() => agent.decide(false)}>
+                    取消此次操作
+                  </button>
+                  <button
+                    type="button"
+                    className="ai-note-apply-confirm"
+                    onClick={() => agent.decide(true)}
+                  >
+                    确认保存
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {messages.length === 0 && (
           <>
             <div className="ai-chat-empty">
@@ -574,10 +734,12 @@ export function AiChatPanel(props: AiChatPanelProps) {
                     onClick={() => sendPrompt(p)}
                     disabled={
                       streaming ||
-                      (p.needsNote === true && (contextMode === "none" || noteTitle === null))
+                      (p.needsNote === true &&
+                        (contextMode === "none" ||
+                          (noteTitle === null && contextMode !== "reference")))
                     }
                     title={
-                      p.needsNote && noteTitle === null
+                      p.needsNote && noteTitle === null && contextMode !== "reference"
                         ? `${p.text}（当前未打开笔记）`
                         : p.needsNote && contextMode === "none"
                           ? "请先选择要引用的笔记范围"
@@ -727,6 +889,14 @@ export function AiChatPanel(props: AiChatPanelProps) {
       )}
 
       <div className="ai-chat-input-area">
+        {contextMode === "reference" && getReferenceNotes && (
+          <AiNoteReferencePicker
+            notes={getReferenceNotes()}
+            value={noteReference}
+            onChange={handleReferenceChange}
+            disabled={streaming}
+          />
+        )}
         {contextInfo && contextMode !== "none" && (
           <div className="ai-context-summary">
             <button
@@ -745,11 +915,16 @@ export function AiChatPanel(props: AiChatPanelProps) {
               type="button"
               className="ai-context-refresh"
               onClick={() => handleContextModeChange(contextMode)}
-              title="重新读取编辑器中的范围"
+              title="重新读取所选范围"
             >
               刷新
             </button>
-            {contextPreviewOpen && <pre>{contentExcerpt(contextInfo.content, 420)}</pre>}
+            {contextInfo.truncated && (
+              <p className="ai-reference-warning">
+                内容较长，本次仅发送前 {contextInfo.sentChars} 字；可缩小范围后分析。
+              </p>
+            )}
+            {contextPreviewOpen && <pre>{contextInfo.content}</pre>}
           </div>
         )}
         <div className="ai-chat-toolbar">
@@ -757,13 +932,20 @@ export function AiChatPanel(props: AiChatPanelProps) {
             className={`ai-context-select ${contextMode !== "none" ? "ai-context-select--active" : ""}`}
             value={contextMode}
             onChange={event => handleContextModeChange(event.target.value as ContextSelection)}
-            disabled={noteTitle === null}
+            disabled={streaming || (noteTitle === null && !getReferenceNotes)}
             aria-label="选择发送给 AI 的笔记范围"
           >
             <option value="none">不引用笔记</option>
-            <option value="selection">引用当前选区</option>
-            <option value="section">引用当前章节</option>
-            <option value="full">引用整篇笔记</option>
+            <option value="selection" disabled={noteTitle === null}>
+              引用当前选区
+            </option>
+            <option value="section" disabled={noteTitle === null}>
+              引用当前章节
+            </option>
+            <option value="full" disabled={noteTitle === null}>
+              引用整篇笔记
+            </option>
+            {getReferenceNotes && <option value="reference">指定笔记与范围…</option>}
           </select>
           {messages.length > 0 && quickPrompts.length > 0 && !keyMissing && (
             <div className="ai-quick-anchor">
@@ -795,11 +977,13 @@ export function AiChatPanel(props: AiChatPanelProps) {
                         onClick={() => sendPrompt(p)}
                         disabled={
                           streaming ||
-                          (p.needsNote === true && (contextMode === "none" || noteTitle === null))
+                          (p.needsNote === true &&
+                            (contextMode === "none" ||
+                              (noteTitle === null && contextMode !== "reference")))
                         }
                         role="menuitem"
                         title={
-                          p.needsNote && noteTitle === null
+                          p.needsNote && noteTitle === null && contextMode !== "reference"
                             ? "当前没有打开的笔记"
                             : p.needsNote && contextMode === "none"
                               ? "请先选择要引用的笔记范围"

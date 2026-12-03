@@ -8,18 +8,36 @@ import type {
 
 export const AI_NOTE_CONTEXT_MAX_CHARS = 8000;
 
-interface MarkdownHeading {
+export interface MarkdownHeading {
   index: number;
   level: number;
   text: string;
 }
 
-function collectHeadings(content: string): MarkdownHeading[] {
+export function collectHeadings(content: string): MarkdownHeading[] {
   const headings: MarkdownHeading[] = [];
-  const pattern = /^(#{1,6})[ \t]+(.+)$/gm;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(content)) !== null) {
-    headings.push({ index: match.index, level: match[1].length, text: match[2].trim() });
+  let index = 0;
+  let fence: { marker: string; length: number } | null = null;
+  for (const line of content.split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker) {
+      if (!fence) fence = { marker: marker[1][0], length: marker[1].length };
+      else if (
+        marker[1][0] === fence.marker &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      )
+        fence = null;
+    } else if (!fence) {
+      const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\r?$/.exec(line);
+      if (heading)
+        headings.push({
+          index,
+          level: heading[1].length,
+          text: heading[2].replace(/[ \t]+#+[ \t]*$/, "").trim(),
+        });
+    }
+    index += line.length + 1;
   }
   return headings;
 }
@@ -83,6 +101,7 @@ export function buildAiNoteContext(
   const content = truncated ? `${source.slice(0, maxChars)}\n…（内容过长已截断）` : source;
 
   return {
+    noteId: snapshot.noteId,
     mode,
     title: snapshot.title,
     content,

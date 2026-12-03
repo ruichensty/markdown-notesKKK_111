@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAiChat } from "@hooks/useAiChat";
+import { useNoteAgent } from "@hooks/useNoteAgent";
+import type { NoteAgentHost } from "@utils/noteAgent";
 import { useSpeech } from "@hooks/useSpeech";
 import { AiChatPanel, type TtsPanelConfig } from "./AiChatPanel";
-import { AvatarRenderer } from "./avatar/AvatarRenderer";
 import type { AvatarAnimation, AvatarMode, AvatarSkin, AvatarState } from "@types";
 import type {
   AiNoteActionResult,
@@ -35,6 +36,7 @@ export interface AiAssistantWidgetProps {
   uiStyle: AiUiStyle;
   customUiTheme: AiUiThemePackage | null;
   config: { baseUrl: string; apiKey: string; model: string };
+  agentHost: NoteAgentHost;
   tts: TtsPanelConfig;
   quickPrompts: AiQuickPrompt[];
   getNoteContext: (mode: AiNoteContextMode) => AiNoteContext | null;
@@ -75,15 +77,13 @@ export function AiAssistantWidget({
   noteId,
   noteTitle,
   noteContent,
-  avatarMode,
-  avatarSkin,
-  avatarCustomImageId,
   avatarTips,
   avatarTipDismissed,
   avatarAnimation,
   uiStyle,
   customUiTheme,
   config,
+  agentHost,
   tts,
   quickPrompts,
   getNoteContext,
@@ -116,7 +116,8 @@ export function AiAssistantWidget({
   const hoverGraceTimerRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
-  const chat = useAiChat(config);
+  const agent = useNoteAgent(config, agentHost);
+  const chat = useAiChat(config, agent);
   const speech = useSpeech();
   const resolvedUiStyle = getAiUiBaseStyle(uiStyle, customUiTheme);
   const uiThemeVariables = getAiUiThemeVariables(uiStyle === "custom" ? customUiTheme : null);
@@ -285,7 +286,7 @@ export function AiAssistantWidget({
     <>
       <div
         ref={botRef}
-        className={`ai-bot ai-ui--${resolvedUiStyle} ai-bot--${avatarMode} ai-bot--skin-${avatarSkin} ai-bot--${avatarState} ${chat.streaming ? "ai-bot--thinking" : ""} ${dragging ? "ai-bot--dragging" : ""}`}
+        className={`ai-bot ai-bot--circle ai-bot--${avatarState} ${dragging ? "ai-bot--dragging" : ""}`}
         data-animation={avatarAnimation}
         style={{
           ...uiThemeVariables,
@@ -307,11 +308,8 @@ export function AiAssistantWidget({
         aria-expanded={panelOpen}
         aria-controls="ai-assistant-dialog"
         aria-label="AI 助手，点击打开对话，可拖动"
-        title={`${avatarMode === "cyber-girl" ? "赛博少女" : avatarMode === "cat" ? "灵感猫" : avatarMode === "custom-image" ? "自定义伙伴" : "机器人"}：点击对话，按住拖动`}
-      >
-        <AvatarRenderer mode={avatarMode} state={avatarState} customImageId={avatarCustomImageId} />
-        {keyMissing && <span className="ai-bot-badge" title="尚未配置 API Key" />}
-      </div>
+        title="AI 助手：点击对话，按住拖动"
+      />
 
       {showTip && (
         <div
@@ -339,9 +337,11 @@ export function AiAssistantWidget({
           noteTitle={noteTitle}
           keyMissing={keyMissing}
           tts={tts}
+          agent={agent}
           speech={speech}
           quickPrompts={quickPrompts}
           getNoteContext={getNoteContext}
+          getReferenceNotes={agentHost.getNotes}
           createNoteApplyPreview={createNoteApplyPreview}
           onApplyNotePreview={onApplyNotePreview}
           canUndoNoteApply={canUndoNoteApply}

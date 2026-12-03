@@ -54,6 +54,8 @@ import {
   deriveAiNoteTitle,
 } from "@utils/aiNoteActions";
 import { cleanupOrphanedFiles } from "@utils/storageMaintenance";
+import { sameAgentNote, type NoteAgentHost } from "@utils/noteAgent";
+import { loadSingleNote } from "@utils/storage";
 import { useDesktopClose } from "@hooks/useDesktopClose";
 import { useUnsavedChangesGuard } from "@hooks/useUnsavedChangesGuard";
 import { useBackupReminder } from "@hooks/useBackupReminder";
@@ -139,6 +141,7 @@ function AppContent() {
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
   const [viewMode, setViewMode] = useState<ViewMode>("home");
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"ai" | undefined>(undefined);
   const backupReminder = useBackupReminder();
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -430,6 +433,116 @@ function AppContent() {
     [getAiEditorSnapshot]
   );
 
+  const agentNotesRef = useRef(allNotes);
+  useEffect(() => {
+    agentNotesRef.current = allNotes;
+  }, [allNotes]);
+
+  const agentHost = useMemo<NoteAgentHost>(() => {
+    const getNotes = () => {
+      const snapshot = getAiEditorSnapshot();
+      return agentNotesRef.current.map(note =>
+        snapshot?.noteId === note.id
+          ? { ...note, title: snapshot.title, content: snapshot.content }
+          : note
+      );
+    };
+    return {
+      getNotes,
+      getCurrentNote: () => {
+        const snapshot = getAiEditorSnapshot();
+        return snapshot ? { id: snapshot.noteId, title: snapshot.title } : null;
+      },
+      applyChange: async (change, signal) => {
+        signal.throwIfAborted();
+        if (!loaded) throw new Error("笔记库尚未加载完成");
+        if (!change.noteId) {
+          const current = getAiEditorSnapshot();
+          if (current) await saveEditorSnapshotNow(current);
+          signal.throwIfAborted();
+          const latest = getAiEditorSnapshot();
+          if (
+            current &&
+            (!latest ||
+              latest.noteId !== current.noteId ||
+              latest.title !== current.title ||
+              latest.content !== current.content)
+          ) {
+            throw new Error("当前笔记正在编辑或已切换，请暂停编辑后重新创建");
+          }
+          const note = createNote({ title: change.title, content: change.content });
+          setViewMode(isMobile ? "editor" : "split");
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          await saveNow();
+          if (!sameAgentNote((await loadSingleNote(note.id)) ?? undefined, note))
+            throw new Error("新笔记已创建但尚未保存，请处理保存错误，不要重复创建");
+          return { id: note.id, message: `已创建并保存「${change.title}」` };
+        }
+        const before = change.before;
+        if (
+          !before ||
+          !sameAgentNote(
+            getNotes().find(note => note.id === change.noteId),
+            before
+          )
+        ) {
+          throw new Error("笔记已变化或被删除，请重新读取后修改");
+        }
+        await saveNoteVersion(before, "manual");
+        signal.throwIfAborted();
+        if (
+          !sameAgentNote(
+            getNotes().find(note => note.id === change.noteId),
+            before
+          )
+        ) {
+          throw new Error("等待保存时笔记已变化，请重新读取后修改");
+        }
+        const snapshot = {
+          noteId: change.noteId,
+          title: change.title,
+          content: change.content,
+          selectionStart: 0,
+          selectionEnd: 0,
+        };
+        if (editorRef.current?.getSnapshot().noteId === change.noteId) {
+          editorRef.current.applySnapshot(change.title, change.content);
+        }
+        await saveEditorSnapshotNow(snapshot);
+        if (
+          !sameAgentNote((await loadSingleNote(change.noteId)) ?? undefined, {
+            id: change.noteId,
+            title: change.title,
+            content: change.content,
+          })
+        ) {
+          throw new Error("修改尚未保存，请处理保存错误；原内容已保留在历史版本中");
+        }
+        const editor = editorRef.current;
+        const latest = editor?.getSnapshot();
+        if (
+          latest?.noteId === change.noteId &&
+          latest.title === change.title &&
+          latest.content === change.content
+        ) {
+          editor?.acceptSavedSnapshot(change.title, change.content);
+        }
+        return {
+          id: change.noteId,
+          message: `已修改并保存「${change.title}」，可通过历史版本恢复`,
+        };
+      },
+    };
+  }, [
+    getAiEditorSnapshot,
+    saveEditorSnapshotNow,
+    createNote,
+    isMobile,
+    saveNow,
+    saveNoteVersion,
+    loaded,
+  ]);
+
   const createAiNoteApplyPreview = useCallback(
     (mode: AiNoteApplyMode, content: string): AiNoteApplyPreview | null =>
       buildAiNoteApplyPreview(getAiEditorSnapshot(), mode, content),
@@ -650,6 +763,12 @@ function AppContent() {
 
   const handleCloseSettings = useCallback(() => {
     setShowSettings(false);
+    setSettingsSection(undefined);
+  }, []);
+
+  const handleOpenAiSettings = useCallback(() => {
+    setSettingsSection("ai");
+    setShowSettings(true);
   }, []);
 
   const handleCloseTemplatePicker = useCallback(() => {
@@ -1314,6 +1433,7 @@ function AppContent() {
           uiStyle={settings.aiUiStyle}
           customUiTheme={settings.aiCustomUiTheme}
           config={aiConfig}
+          agentHost={agentHost}
           tts={aiTts}
           quickPrompts={aiQuickPrompts}
           getNoteContext={getAiNoteContext}
@@ -1326,7 +1446,7 @@ function AppContent() {
           pos={settings.aiWidgetPos}
           onPosChange={handleAiPosChange}
           onDismissAvatarTip={() => updateSettings({ aiAvatarTipDismissed: true })}
-          onOpenSettings={handleToggleSettings}
+          onOpenSettings={handleOpenAiSettings}
         />
 
         {eyeCare.isActive && (
@@ -1354,6 +1474,7 @@ function AppContent() {
       />
       <SettingsPanel
         isOpen={showSettings}
+        initialSection={settingsSection}
         onClose={handleCloseSettings}
         settings={settings}
         onUpdate={updateSettings}

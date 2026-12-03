@@ -10,6 +10,7 @@ export interface AiEditorSnapshot {
 }
 
 export interface AiNoteContext {
+  noteId?: string;
   mode: AiNoteContextMode;
   title: string;
   content: string;

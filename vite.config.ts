@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { AI_PROVIDER_PRESETS } from "./src/utils/aiClient";
 
 export default defineConfig({
   plugins: [react()],
@@ -18,6 +19,19 @@ export default defineConfig({
     port: 3000,
     strictPort: true,
     open: false,
+    proxy: Object.fromEntries(
+      AI_PROVIDER_PRESETS.filter(provider => provider.baseUrl).map(provider => {
+        const prefix = `/api/ai/${provider.id}`;
+        return [
+          `^${prefix}/(?:chat/completions|models)(?:\\?.*)?$`,
+          {
+            target: provider.baseUrl,
+            changeOrigin: true,
+            rewrite: (url: string) => url.slice(prefix.length),
+          },
+        ];
+      })
+    ),
   },
   build: {
     outDir: "dist",

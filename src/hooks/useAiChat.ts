@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AiChat, AiChatMessage, AiNoteContext } from "@types";
 import { idbDeleteAiChat, idbGetAllAiChats, idbSaveAiChat } from "@/storage/libraryStorage";
-import { AiClientError, buildContextMessages, streamAiCompletion } from "@utils/aiClient";
+import { classifyError, buildContextMessages, streamAiCompletion } from "@utils/aiClient";
 import { publishCrossTabChange, subscribeCrossTabChange } from "@utils/crossTabSync";
 
 export interface AiChatConfig {
@@ -14,7 +14,17 @@ function makeId(): string {
   return `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function useAiChat(config: AiChatConfig) {
+export interface AiAgentRunner {
+  enabled: boolean;
+  run: (
+    messages: { role: string; content: string }[],
+    signal: AbortSignal,
+    onDelta: (text: string) => void,
+    noteContext?: AiNoteContext | null
+  ) => Promise<void>;
+}
+
+export function useAiChat(config: AiChatConfig, agent?: AiAgentRunner) {
   const [chats, setChats] = useState<AiChat[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -150,7 +160,7 @@ export function useAiChat(config: AiChatConfig) {
   const send = useCallback(
     async (text: string, noteContext: AiNoteContext | null) => {
       const trimmed = text.trim();
-      if (!trimmed || streaming) return;
+      if (!trimmed || streaming || abortRef.current) return;
 
       setError(null);
 
@@ -197,20 +207,25 @@ export function useAiChat(config: AiChatConfig) {
       const requestMessages = buildContextMessages([...historyMessages, userMessage], noteContext);
 
       try {
-        await streamAiCompletion({
-          ...configRef.current,
-          messages: requestMessages,
-          signal: controller.signal,
-          onDelta: delta => {
-            pendingDeltaRef.current += delta;
-            if (!flushTimerRef.current) {
-              flushTimerRef.current = window.setTimeout(() => {
-                flushTimerRef.current = 0;
-                flushDelta(targetChatId);
-              }, 50);
-            }
-          },
-        });
+        const onDelta = (delta: string) => {
+          pendingDeltaRef.current += delta;
+          if (!flushTimerRef.current) {
+            flushTimerRef.current = window.setTimeout(() => {
+              flushTimerRef.current = 0;
+              flushDelta(targetChatId);
+            }, 50);
+          }
+        };
+        if (agent?.enabled) {
+          await agent.run(requestMessages, controller.signal, onDelta, noteContext);
+        } else {
+          await streamAiCompletion({
+            ...configRef.current,
+            messages: requestMessages,
+            signal: controller.signal,
+            onDelta,
+          });
+        }
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = 0;
         flushDelta(targetChatId);
@@ -219,8 +234,8 @@ export function useAiChat(config: AiChatConfig) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = 0;
         flushDelta(targetChatId);
-        const aiError = err instanceof AiClientError ? err : null;
-        if (aiError?.kind === "abort") {
+        const aiError = classifyError(err);
+        if (aiError.kind === "abort") {
           updateChat(
             targetChatId,
             chat => ({
@@ -234,7 +249,7 @@ export function useAiChat(config: AiChatConfig) {
             "immediate"
           );
         } else {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(aiError.message);
           updateChat(
             targetChatId,
             chat => {
@@ -258,7 +273,7 @@ export function useAiChat(config: AiChatConfig) {
         }
       }
     },
-    [activeChatId, chats, streaming, flushDelta, reloadChats, updateChat]
+    [activeChatId, chats, streaming, flushDelta, reloadChats, updateChat, agent]
   );
 
   const stop = useCallback(() => {
