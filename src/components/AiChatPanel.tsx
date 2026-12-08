@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
   AiChat,
+  AiSelectionRequest,
   AiNoteActionResult,
   AiNoteApplyMode,
   AiNoteApplyPreview,
@@ -16,6 +17,7 @@ import type { NoteAgentPanelState } from "@hooks/useNoteAgent";
 import type { AgentNote } from "@utils/noteAgent";
 import { buildNoteReferenceContext, type AiNoteReference } from "@utils/aiNoteReference";
 import { AiNoteReferencePicker } from "./AiNoteReferencePicker";
+import { exportAsPDF, exportMarkdownContent } from "@utils/export";
 
 export interface TtsPanelConfig {
   engine: "browser" | "api";
@@ -25,6 +27,9 @@ export interface TtsPanelConfig {
 }
 
 interface AiChatPanelProps {
+  selectionRequest?: AiSelectionRequest | null;
+  embedded?: boolean;
+  referenceRequest?: { noteId: string } | null;
   getReferenceNotes?: () => AgentNote[];
   agent?: NoteAgentPanelState;
   anchor: { x: number; y: number };
@@ -60,7 +65,7 @@ const PANEL_WIDTH = 480;
 const PANEL_MAX_HEIGHT = 680;
 const VIEWPORT_MARGIN = 8;
 const BOTTOM_THRESHOLD = 56;
-type ContextSelection = "none" | "reference" | AiNoteContextMode;
+type ContextSelection = "none" | "reference" | "captured" | AiNoteContextMode;
 
 interface ViewportBounds {
   width: number;
@@ -149,14 +154,51 @@ export function AiChatPanel(props: AiChatPanelProps) {
     onOpenSettings,
     agent,
     getReferenceNotes,
+    embedded = false,
+    referenceRequest,
+    selectionRequest,
   } = props;
 
   const [input, setInput] = useState("");
+  const [exportingReply, setExportingReply] = useState<number | null>(null);
+  const exportLockRef = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [contextMode, setContextMode] = useState<ContextSelection>("none");
   const [noteReference, setNoteReference] = useState<AiNoteReference | null>(null);
   const [contextInfo, setContextInfo] = useState<AiNoteContext | null>(null);
+  const [capturedContext, setCapturedContext] = useState<AiNoteContext | null>(null);
+  const [lastSelectionRequest, setLastSelectionRequest] = useState<typeof selectionRequest>(null);
+  if (selectionRequest !== lastSelectionRequest) {
+    setLastSelectionRequest(selectionRequest);
+    if (selectionRequest) {
+      setCapturedContext(selectionRequest.context);
+      setContextInfo(selectionRequest.context);
+      setContextMode("captured");
+      setInput(selectionRequest.prompt);
+      setSendError(null);
+    }
+  }
+  const [lastReferenceRequest, setLastReferenceRequest] = useState<typeof referenceRequest>(null);
+  if (referenceRequest !== lastReferenceRequest) {
+    setLastReferenceRequest(referenceRequest);
+    if (referenceRequest) {
+      const note = getReferenceNotes?.().find(note => note.id === referenceRequest.noteId);
+      if (note) {
+        const reference: AiNoteReference = {
+          noteId: note.id,
+          range: "full",
+          sectionStart: null,
+          startLine: 1,
+          endLine: note.content.split("\n").length,
+        };
+        setNoteReference(reference);
+        setContextMode("reference");
+        setContextInfo(buildNoteReferenceContext(note, reference));
+        setSendError(null);
+      }
+    }
+  }
   const [contextPreviewOpen, setContextPreviewOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [pendingDeleteChatId, setPendingDeleteChatId] = useState<string | null>(null);
@@ -285,6 +327,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
   }, [noteApplyPreview]);
 
   const readContext = (mode: Exclude<ContextSelection, "none">, reference = noteReference) => {
+    if (mode === "captured") return capturedContext;
     if (mode !== "reference") return getNoteContext(mode);
     if (!reference) throw new Error("请先选择要分析的笔记");
     return buildNoteReferenceContext(
@@ -382,6 +425,34 @@ export function AiChatPanel(props: AiChatPanelProps) {
     }
   };
 
+  const exportAssistantMessage = async (content: string, index: number, format: "md" | "pdf") => {
+    if (exportLockRef.current || !content.trim()) return;
+    exportLockRef.current = true;
+    setExportingReply(index);
+    const title = `${activeChat?.title || noteTitle || "AI 回复"}-回复${index + 1}`;
+    try {
+      if (format === "md") {
+        exportMarkdownContent(content, title);
+        setActionMessage("已发起 Markdown 文件下载");
+      } else {
+        const now = Date.now();
+        await exportAsPDF({
+          id: "ai-reply-export",
+          title,
+          content,
+          createdAt: now,
+          updatedAt: now,
+        });
+        setActionMessage("已打开 PDF 打印窗口，请选择“另存为 PDF”");
+      }
+    } catch (error) {
+      setActionMessage(`导出失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      exportLockRef.current = false;
+      setExportingReply(null);
+    }
+  };
+
   const openNoteApplyPreview = (mode: AiNoteApplyMode, content: string) => {
     const preview = createNoteApplyPreview(mode, content);
     if (!preview) {
@@ -475,9 +546,9 @@ export function AiChatPanel(props: AiChatPanelProps) {
   return (
     <div
       id="ai-assistant-dialog"
-      className={`ai-chat-panel ai-ui--${uiStyle}${expanded ? " ai-chat-panel--expanded" : ""}`}
-      style={{ ...themeStyle, ...style }}
-      role="dialog"
+      className={`ai-chat-panel ai-ui--${uiStyle}${expanded ? " ai-chat-panel--expanded" : ""}${embedded ? " ai-chat-panel--workspace" : ""}`}
+      style={{ ...themeStyle, ...(embedded ? {} : style) }}
+      role={embedded ? "region" : "dialog"}
       aria-labelledby="ai-chat-title"
     >
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -496,6 +567,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
           <button
             type="button"
             className="ai-chat-select ai-chat-size-btn"
+            hidden={embedded}
             onClick={() => setExpanded(current => !current)}
             title={expanded ? "还原对话框" : "展开对话框"}
             aria-label={expanded ? "还原对话框" : "展开对话框"}
@@ -831,6 +903,21 @@ export function AiChatPanel(props: AiChatPanelProps) {
                       </button>
                       <button
                         type="button"
+                        disabled={exportingReply !== null}
+                        onClick={() => void exportAssistantMessage(m.content, i, "md")}
+                      >
+                        下载 MD
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportingReply !== null}
+                        title="打开打印窗口，选择另存为 PDF"
+                        onClick={() => void exportAssistantMessage(m.content, i, "pdf")}
+                      >
+                        {exportingReply === i ? "准备导出…" : "导出 PDF"}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => openNoteApplyPreview("append", m.content)}
                       >
                         追加
@@ -944,6 +1031,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
             aria-label="选择发送给 AI 的笔记范围"
           >
             <option value="none">不引用笔记</option>
+            {capturedContext && <option value="captured">引用所选文字（快照）</option>}
             <option value="selection" disabled={noteTitle === null}>
               引用当前选区
             </option>

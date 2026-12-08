@@ -63,7 +63,10 @@ export interface StreamAiOptions {
   baseUrl: string;
   apiKey: string;
   model: string;
-  messages: { role: string; content: string }[];
+  messages: {
+    role: string;
+    content: string | ({ type: "text"; text: string } | { type: "file"; file_id: string })[];
+  }[];
   signal: AbortSignal;
   onDelta: (text: string) => void;
 }
@@ -74,13 +77,16 @@ export function buildAiCompletionUrl(baseUrl: string, useProxy = import.meta.env
 
 export function buildAiApiUrl(
   baseUrl: string,
-  endpoint: "chat/completions" | "models",
+  endpoint: "chat/completions" | "models" | "files" | "files/parser/sync" | `files/${string}`,
   useProxy = import.meta.env.DEV
 ): string {
   const normalized = baseUrl.trim().replace(/\/+$/, "");
   const provider = AI_PROVIDER_PRESETS.find(preset => preset.baseUrl === normalized);
   if (useProxy && provider?.baseUrl) {
     return `/api/ai/${provider.id}/${endpoint}`;
+  }
+  if (provider?.id === "deepseek" && endpoint.startsWith("files")) {
+    return `https://api.deepseek.com/${endpoint}`;
   }
   return `${normalized}/${endpoint}`;
 }
@@ -178,7 +184,7 @@ export async function requestAiResponse(
   return response;
 }
 
-async function ensureAiResponseOk(response: Response): Promise<void> {
+export async function ensureAiResponseOk(response: Response): Promise<void> {
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
     try {

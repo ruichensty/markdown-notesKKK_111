@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as exportUtils from "@utils/export";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiChatPanel, type TtsPanelConfig } from "../AiChatPanel";
 import type { SpeechController } from "@hooks/useSpeech";
@@ -66,6 +67,51 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof AiChatPanel>
 }
 
 describe("AiChatPanel", () => {
+  it("prepares selected text for AI but waits for an explicit send", () => {
+    const onSend = vi.fn();
+    const context = { noteId: "selection-note", mode: "selection" as const, title: "原笔记", content: "所选片段", label: "当前选区", sourceStart: 5, sourceEnd: 9, totalChars: 4, sentChars: 4, truncated: false };
+    renderPanel({ selectionRequest: { context, prompt: "请分析所选文字" }, onSend });
+    expect(screen.getByRole("textbox")).toHaveValue("请分析所选文字");
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(onSend).toHaveBeenCalledWith("请分析所选文字", context);
+  });
+
+  it("embeds a full workspace and uses the note selected from the file tree", () => {
+    const onSend = vi.fn();
+    renderPanel({ embedded: true, referenceRequest: { noteId: "tree-note" }, getReferenceNotes: () => [{ id: "tree-note", title: "文件树笔记", content: "需要分析的正文" }], onSend });
+    expect(screen.getByRole("region", { name: "AI 助手" })).toHaveClass("ai-chat-panel--workspace");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("选择要分析的笔记")).toHaveValue("tree-note");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "分析所选笔记" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(onSend).toHaveBeenCalledWith("分析所选笔记", expect.objectContaining({ noteId: "tree-note", content: "需要分析的正文" }));
+  });
+
+  it("exports only the chosen reply as Markdown or PDF", async () => {
+    const markdown = vi.spyOn(exportUtils, "exportMarkdownContent").mockImplementation(() => {});
+    const pdf = vi.spyOn(exportUtils, "exportAsPDF").mockResolvedValue(undefined);
+    const chat: AiChat = { id: "export-chat", title: "分析结果", createdAt: 1, updatedAt: 1, messages: [
+      { role: "user", content: "不应出现在导出中的提问", ts: 1 },
+      { role: "assistant", content: "# AI 答复\n\n结果正文", ts: 2 },
+    ] };
+    renderPanel({ activeChat: chat, activeChatId: chat.id, chats: [chat] });
+    fireEvent.click(screen.getByRole("button", { name: "下载 MD" }));
+    expect(markdown).toHaveBeenCalledWith(chat.messages[1].content, expect.any(String));
+    fireEvent.click(screen.getByRole("button", { name: "导出 PDF" }));
+    await waitFor(() => expect(pdf).toHaveBeenCalledWith(expect.objectContaining({ content: chat.messages[1].content })));
+    expect(screen.getByText(/请选择“另存为 PDF”/)).toBeInTheDocument();
+  });
+
+  it("shows a recoverable export error when the print window is blocked", async () => {
+    vi.spyOn(exportUtils, "exportAsPDF").mockRejectedValue(new Error("浏览器阻止了打印窗口"));
+    const chat: AiChat = { id: "export-chat", title: "结果", createdAt: 1, updatedAt: 1, messages: [{ role: "assistant", content: "结果正文", ts: 2 }] };
+    renderPanel({ activeChat: chat, activeChatId: chat.id, chats: [chat] });
+    fireEvent.click(screen.getByRole("button", { name: "导出 PDF" }));
+    expect(await screen.findByText("导出失败：浏览器阻止了打印窗口")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导出 PDF" })).toBeEnabled();
+  });
+
   it("submits a typed message by clicking send", () => {
     const onSend = vi.fn();
     renderPanel({ onSend });
@@ -113,7 +159,7 @@ describe("AiChatPanel", () => {
     expect(screen.getByText(/所选笔记不存在/)).toBeInTheDocument();
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   it("expands and restores the panel without losing the input draft", () => {
     renderPanel();

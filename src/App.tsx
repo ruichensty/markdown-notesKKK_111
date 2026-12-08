@@ -33,6 +33,7 @@ import { ContextMenuProvider } from "@components/ContextMenu";
 import type { EditorHandle } from "@components/Editor";
 import type {
   AiEditorSnapshot,
+  AiSelectionRequest,
   AiNoteActionResult,
   AiNoteApplyMode,
   AiNoteApplyPreview,
@@ -61,6 +62,7 @@ import { useUnsavedChangesGuard } from "@hooks/useUnsavedChangesGuard";
 import { useBackupReminder } from "@hooks/useBackupReminder";
 import { applyAccent } from "./constants/accents";
 import { BUILT_IN_QUICK_PROMPTS } from "./constants/aiPrompts";
+import { ReviewWorkflow } from "@components/ReviewWorkflow";
 
 const Preview = lazy(() => import("./components/Preview"));
 const ParticleBackground = lazy(() => import("./components/ParticleBackground"));
@@ -141,6 +143,34 @@ function AppContent() {
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
   const [viewMode, setViewMode] = useState<ViewMode>("home");
   const [showSettings, setShowSettings] = useState(false);
+  const [aiWorkspaceOpen, setAiWorkspaceOpen] = useState(false);
+  const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [workflowNoteId, setWorkflowNoteId] = useState("");
+  const [aiWorkspaceTarget, setAiWorkspaceTarget] = useState<HTMLDivElement | null>(null);
+  const [aiReferenceRequest, setAiReferenceRequest] = useState<{ noteId: string } | null>(null);
+  const [aiSelectionRequest, setAiSelectionRequest] = useState<AiSelectionRequest | null>(null);
+  const handleSelectionAi = useCallback(
+    (snapshot: AiEditorSnapshot, action: "analyze" | "polish") => {
+      const context = buildAiNoteContext(snapshot, "selection");
+      if (!context) return;
+      setAiReferenceRequest(null);
+      setAiSelectionRequest({
+        context,
+        prompt:
+          action === "polish"
+            ? "请润色所选文字，保持原意，直接给出润色后的内容。"
+            : "请分析所选文字，说明核心内容、存在的问题和改进建议。",
+      });
+      setAiWorkspaceOpen(true);
+      setWorkflowOpen(false);
+    },
+    []
+  );
+  const openAiWorkspace = useCallback(() => {
+    setWorkflowOpen(false);
+    setAiWorkspaceOpen(true);
+    if (!isMobile) setSidebarOpen(true);
+  }, [isMobile]);
   const [settingsSection, setSettingsSection] = useState<"ai" | undefined>(undefined);
   const backupReminder = useBackupReminder();
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -954,19 +984,25 @@ function AppContent() {
     const container = (e.currentTarget as HTMLElement).parentElement;
     if (!container) return;
     const startX = e.clientX;
-    const startWidth = container.getBoundingClientRect().width;
+    const startWidth = Math.max(
+      0,
+      container.getBoundingClientRect().width - e.currentTarget.getBoundingClientRect().width
+    );
+    if (!startWidth) return;
     const leftPane = container.firstElementChild as HTMLElement;
     if (!leftPane) return;
     const startLeftWidth = leftPane.getBoundingClientRect().width;
 
     const onPointerMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const newLeftWidth = Math.max(200, Math.min(startWidth - 200, startLeftWidth + dx));
+      const minimum = Math.min(200, startWidth / 2);
+      const newLeftWidth = Math.max(minimum, Math.min(startWidth - minimum, startLeftWidth + dx));
       setSplitRatio(newLeftWidth / startWidth);
     };
     const onPointerUp = () => {
       document.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("pointerup", onPointerUp);
+      document.removeEventListener("pointercancel", onPointerUp);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     };
@@ -974,6 +1010,7 @@ function AppContent() {
     document.body.style.userSelect = "none";
     document.addEventListener("pointermove", onPointerMove);
     document.addEventListener("pointerup", onPointerUp);
+    document.addEventListener("pointercancel", onPointerUp);
   }, []);
 
   const handleSidebarResize = useCallback(
@@ -1262,17 +1299,33 @@ function AppContent() {
             <ParticleBackground isMobile={isMobile} />
           </Suspense>
         )}
-        {isMobile && sidebarOpen && viewMode !== "home" && (
+        {isMobile && sidebarOpen && (viewMode !== "home" || aiWorkspaceOpen || workflowOpen) && (
           <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
         )}
-        {viewMode !== "home" && (
+        {(viewMode !== "home" || aiWorkspaceOpen || workflowOpen) && (
           <div
             className={`workspace-sidebar-frame ${sidebarDragWidth !== null ? "sidebar-resizing" : ""}`}
           >
             <NoteList
               notes={notes}
-              activeNoteId={currentNoteId}
-              onNoteSelect={handleOpenInEditor}
+              activeNoteId={
+                workflowOpen
+                  ? workflowNoteId
+                  : aiWorkspaceOpen
+                    ? (aiReferenceRequest?.noteId ?? null)
+                    : currentNoteId
+              }
+              onNoteSelect={(id, query) => {
+                if (workflowOpen) {
+                  setWorkflowNoteId(id);
+                  if (isMobile) setSidebarOpen(false);
+                  return;
+                }
+                if (aiWorkspaceOpen) {
+                  setAiReferenceRequest({ noteId: id });
+                  if (isMobile) setSidebarOpen(false);
+                } else handleOpenInEditor(id, query);
+              }}
               onNewNote={handleStartNewNote}
               onNoteDelete={handleNoteDelete}
               onRemoveFolderFromNotes={handleRemoveFolderFromNotes}
@@ -1319,12 +1372,20 @@ function AppContent() {
             showExportMenu={showExportMenu}
             onToggleExportMenu={handleExportMenuToggle}
             onToggleSidebar={handleToggleSidebar}
-            viewMode={viewMode}
-            onViewModeChange={handleViewModeChange}
+            viewMode={aiWorkspaceOpen || workflowOpen ? "editor" : viewMode}
+            onViewModeChange={mode => {
+              setAiWorkspaceOpen(false);
+              setWorkflowOpen(false);
+              handleViewModeChange(mode);
+            }}
             onToggleSettings={handleToggleSettings}
             onOpenHistory={handleOpenNoteHistory}
             onOpenQrCode={() => setShowQrDialog(true)}
-            onGoHome={handleGoHome}
+            onGoHome={() => {
+              setAiWorkspaceOpen(false);
+              setWorkflowOpen(false);
+              handleGoHome();
+            }}
             focusMode={settings.focusMode}
             typewriterMode={settings.typewriterMode}
             onToggleFocusMode={handleToggleFocusMode}
@@ -1332,7 +1393,78 @@ function AppContent() {
             isMobile={isMobile}
           />
 
-          <div className="flex-1 flex overflow-hidden relative">
+          <div className="workspace-tabs" role="tablist" aria-label="工作区">
+            <button
+              type="button"
+              role="tab"
+              id="notes-tab"
+              aria-selected={!aiWorkspaceOpen && !workflowOpen}
+              aria-controls="notes-workspace"
+              onClick={() => {
+                setAiWorkspaceOpen(false);
+                setWorkflowOpen(false);
+              }}
+            >
+              笔记
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="ai-tab"
+              aria-selected={aiWorkspaceOpen}
+              aria-controls="ai-workspace"
+              onClick={openAiWorkspace}
+            >
+              AI 对话
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="workflow-tab"
+              aria-selected={workflowOpen}
+              aria-controls="review-workspace"
+              onClick={() => {
+                setWorkflowOpen(true);
+                setAiWorkspaceOpen(false);
+                if (!isMobile) setSidebarOpen(true);
+              }}
+            >
+              审核工作流
+            </button>
+          </div>
+          <div
+            id="review-workspace"
+            role="tabpanel"
+            aria-labelledby="workflow-tab"
+            hidden={!workflowOpen}
+            className="ai-workspace"
+          >
+            <ReviewWorkflow
+              notes={allNotes}
+              getNotes={agentHost.getNotes}
+              preferredNoteId={workflowNoteId}
+              config={aiConfig}
+              onSettings={handleOpenAiSettings}
+            />
+          </div>
+          <div
+            id="ai-workspace"
+            role="tabpanel"
+            aria-labelledby="ai-tab"
+            hidden={!aiWorkspaceOpen}
+            className="ai-workspace"
+            ref={setAiWorkspaceTarget}
+          />
+          <div
+            id="notes-workspace"
+            role="tabpanel"
+            aria-labelledby="notes-tab"
+            className={
+              aiWorkspaceOpen || workflowOpen
+                ? "hidden"
+                : "flex-1 flex min-h-0 min-w-0 overflow-hidden relative"
+            }
+          >
             {viewMode === "home" ? (
               <HomeView
                 onNewNote={handleStartNewNote}
@@ -1341,22 +1473,27 @@ function AppContent() {
                 layout={settings.homeLayout}
               />
             ) : currentNote ? (
-              <div className="flex-1 flex min-w-0">
+              <div
+                className={`notes-panes flex-1 flex min-w-0 min-h-0 overflow-hidden${viewMode === "split" ? " notes-panes--split" : ""}`}
+              >
                 {(viewMode === "editor" || viewMode === "split") && (
                   <div
                     style={
                       viewMode === "split"
                         ? {
-                            width: `${splitRatio * 100}%`,
+                            width: `calc(${splitRatio * 100}% - ${5 * splitRatio}px)`,
                             flexShrink: 0,
                             display: "flex",
                             minHeight: 0,
+                            minWidth: 0,
+                            overflow: "hidden",
                           }
                         : undefined
                     }
                     className={viewMode !== "split" ? "contents" : undefined}
                   >
                     <Editor
+                      onSelectionAi={handleSelectionAi}
                       ref={editorRef}
                       note={currentNote}
                       onUpdate={handleNoteUpdate}
@@ -1420,6 +1557,11 @@ function AppContent() {
 
         <UsageTimeWidget hidden={isMobile} />
         <AiAssistantWidget
+          workspaceTarget={aiWorkspaceTarget}
+          workspaceActive={aiWorkspaceOpen}
+          onOpenWorkspace={openAiWorkspace}
+          referenceRequest={aiReferenceRequest}
+          selectionRequest={aiSelectionRequest}
           hidden={!settings.aiAssistant}
           noteId={currentNote?.id ?? null}
           noteTitle={currentNote ? currentNote.title || "Untitled" : null}

@@ -14,6 +14,29 @@ function makeNote(id: string, content: string): Note {
 }
 
 describe("Editor draft lifecycle", () => {
+  it("formats only the selected text from the floating toolbar", async () => {
+    render(<Editor note={makeNote("1", "前文目标后文")} onUpdate={vi.fn()} />);
+    const textarea = screen.getByLabelText("Markdown 编辑器") as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(2, 4);
+    fireEvent.select(textarea);
+    const toolbar = screen.getByRole("toolbar", { name: "选中文字操作" });
+    fireEvent.click(toolbar.querySelector("button")!);
+    await waitFor(() => expect(textarea).toHaveValue("前文**目标**后文"));
+  });
+
+  it("hands the exact selection to AI without changing the draft", () => {
+    const onSelectionAi = vi.fn();
+    render(<Editor note={makeNote("1", "前文目标后文")} onUpdate={vi.fn()} onSelectionAi={onSelectionAi} />);
+    const textarea = screen.getByLabelText("Markdown 编辑器") as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(2, 4);
+    fireEvent.select(textarea);
+    fireEvent.click(screen.getByRole("button", { name: "AI 分析" }));
+    expect(onSelectionAi).toHaveBeenCalledWith(expect.objectContaining({ content: "前文目标后文", selectionStart: 2, selectionEnd: 4 }), "analyze");
+    expect(textarea).toHaveValue("前文目标后文");
+  });
+
   it("locates the result after switching notes and does not reselect while typing", async () => {
     const onUpdate = vi.fn();
     const { rerender } = render(<Editor note={makeNote("1", "第一篇内容")} onUpdate={onUpdate} />);

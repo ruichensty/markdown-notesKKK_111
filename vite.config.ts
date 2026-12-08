@@ -20,16 +20,31 @@ export default defineConfig({
     strictPort: true,
     open: false,
     proxy: Object.fromEntries(
-      AI_PROVIDER_PRESETS.filter(provider => provider.baseUrl).map(provider => {
+      AI_PROVIDER_PRESETS.filter(provider => provider.baseUrl).flatMap(provider => {
         const prefix = `/api/ai/${provider.id}`;
-        return [
-          `^${prefix}/(?:chat/completions|models)(?:\\?.*)?$`,
-          {
-            target: provider.baseUrl,
-            changeOrigin: true,
-            rewrite: (url: string) => url.slice(prefix.length),
-          },
+        const entries = [
+          [
+            `^${prefix}/(?:chat/completions|models|files(?:/parser/sync|/file-[\\w-]+)?)(?:\\?.*)?$`,
+            {
+              target: provider.baseUrl,
+              changeOrigin: true,
+              proxyTimeout: 180000,
+              rewrite: (url: string) => url.slice(prefix.length),
+            },
+          ],
         ];
+        if (provider.id === "deepseek") {
+          entries.unshift([
+            `^${prefix}/files(?:/file-[\\w-]+)?$`,
+            {
+              target: "https://api.deepseek.com",
+              changeOrigin: true,
+              proxyTimeout: 180000,
+              rewrite: (url: string) => url.slice(prefix.length),
+            },
+          ]);
+        }
+        return entries;
       })
     ),
   },

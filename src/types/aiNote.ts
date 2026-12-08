@@ -22,6 +22,11 @@ export interface AiNoteContext {
   truncated: boolean;
 }
 
+export interface AiSelectionRequest {
+  context: AiNoteContext;
+  prompt: string;
+}
+
 export interface AiNoteApplyPreview {
   mode: AiNoteApplyMode;
   noteId: string | null;

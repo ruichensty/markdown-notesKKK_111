@@ -128,6 +128,13 @@ export async function exportAsMarkdown(note: Note): Promise<void> {
   }
 }
 
+export function exportMarkdownContent(content: string, title: string): void {
+  downloadBlob(
+    new Blob([content], { type: "text/markdown;charset=utf-8" }),
+    `${sanitizeFilename(title)}.md`
+  );
+}
+
 const MERMAID_BLOCK_PATTERN = /<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/g;
 
 export async function buildExportHtml(note: Note): Promise<string> {

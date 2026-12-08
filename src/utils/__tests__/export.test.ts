@@ -6,7 +6,29 @@ import {
   generateId,
   formatDate,
   buildExportHtml,
+  exportMarkdownContent,
 } from "../export";
+
+describe("raw Markdown reply export", () => {
+  it("downloads only the reply with a safe filename and releases the object URL", async () => {
+    let captured!: Blob;
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn((blob: Blob) => { captured = blob; return "blob:reply"; }),
+      revokeObjectURL: vi.fn(),
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe("会议_总结.md");
+    });
+    try {
+      const content = "# 总结\n\n中文正文\n\n```js\nconst x = 1;\n```";
+      exportMarkdownContent(content, "会议/总结");
+      expect(await new Promise<string>(resolve => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.readAsText(captured); })).toBe(content);
+      expect(click).toHaveBeenCalledOnce();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:reply");
+      expect(document.querySelector("a[download]")).toBeNull();
+    } finally { click.mockRestore(); vi.unstubAllGlobals(); }
+  });
+});
 
 describe("escapeHtml", () => {
   it('转义 & < > " 四种危险字符', () => {

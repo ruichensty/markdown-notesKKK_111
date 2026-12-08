@@ -15,8 +15,11 @@ import { SearchReplace } from "./SearchReplace";
 import { EditorToolbar } from "./EditorToolbar";
 import { getFontStack } from "../constants/fonts";
 import { useEditorPosition } from "@hooks/useEditorPosition";
+import { createPortal } from "react-dom";
+import { getSelectionToolbarPosition } from "@utils/selectionPosition";
 
 interface EditorProps {
+  onSelectionAi?: (snapshot: AiEditorSnapshot, action: "analyze" | "polish") => void;
   note: Note;
   onUpdate: (id: string, data: { title?: string; content?: string }) => void;
   onSave?: () => void;
@@ -105,10 +108,19 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     typingSound = false,
     onAttachmentAdd,
     onAttachmentError,
+    onSelectionAi,
   },
   ref
 ) {
   const [title, setTitle] = useState(note.title);
+  const [selectionTools, setSelectionTools] = useState<{
+    noteId: string;
+    content: string;
+    start: number;
+    end: number;
+    left: number;
+    top: number;
+  } | null>(null);
   const [content, setContent] = useState(note.content);
   const [textColor, setTextColor] = useState("#000000");
   const [showSearch, setShowSearch] = useState(false);
@@ -672,7 +684,7 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 
   return (
     <div
-      className={`editor-pane flex-1 flex flex-col overflow-hidden ${switching ? "editor-pane--switching" : ""}`}
+      className={`editor-pane flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ${switching ? "editor-pane--switching" : ""}`}
     >
       <div className="editor-titlebar">
         <div className="editor-titlebar-inner">
@@ -724,10 +736,40 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
             ref={textareaRef}
             value={content}
             onChange={handleContentChange}
-            onSelect={rememberPosition}
-            onScroll={rememberPosition}
-            onBlur={rememberPosition}
-            onKeyDown={handleKeyDown}
+            onSelect={event => {
+              rememberPosition();
+              const textarea = event.currentTarget;
+              if (
+                textarea.selectionStart === textarea.selectionEnd ||
+                !textarea.value.slice(textarea.selectionStart, textarea.selectionEnd).trim()
+              ) {
+                setSelectionTools(null);
+                return;
+              }
+              setSelectionTools({
+                noteId: noteIdRef.current,
+                content: contentRef.current,
+                start: textarea.selectionStart,
+                end: textarea.selectionEnd,
+                ...getSelectionToolbarPosition(textarea),
+              });
+            }}
+            onScroll={() => {
+              rememberPosition();
+              setSelectionTools(null);
+            }}
+            onBlur={event => {
+              rememberPosition();
+              if (!(
+                event.relatedTarget instanceof Element &&
+                event.relatedTarget.closest(".editor-selection-toolbar")
+              ))
+                setSelectionTools(null);
+            }}
+            onKeyDown={event => {
+              if (event.key === "Escape") setSelectionTools(null);
+              handleKeyDown(event);
+            }}
             onKeyUp={scrollToCursorCenter}
             onClick={scrollToCursorCenter}
             onPaste={handlePaste}
@@ -743,6 +785,72 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
               zIndex: 2,
             }}
           />
+          {selectionTools &&
+            selectionTools.noteId === note.id &&
+            selectionTools.content === content &&
+            createPortal(
+              <div
+                className="editor-selection-toolbar"
+                role="toolbar"
+                aria-label="选中文字操作"
+                style={{ left: selectionTools.left, top: selectionTools.top }}
+                onPointerDown={event => event.preventDefault()}
+                onMouseDown={event => event.preventDefault()}
+              >
+                {(
+                  [
+                    { label: "加粗", run: handleBold },
+                    { label: "斜体", run: handleItalic },
+                    { label: "链接", run: handleLink },
+                  ] as const
+                ).map(action => (
+                  <button
+                    key={action.label}
+                    type="button"
+                    onClick={() => {
+                      textareaRef.current?.setSelectionRange(
+                        selectionTools.start,
+                        selectionTools.end
+                      );
+                      action.run();
+                      setSelectionTools(null);
+                    }}
+                  >
+                    {action.label}
+                  </button>
+                ))}
+                {onSelectionAi &&
+                  (
+                    [
+                      { label: "AI 分析", action: "analyze" },
+                      { label: "AI 润色", action: "polish" },
+                    ] as const
+                  ).map(item => (
+                    <button
+                      key={item.action}
+                      type="button"
+                      className="editor-selection-ai"
+                      title="带入 AI 对话，确认后发送"
+                      onClick={() => {
+                        onSelectionAi(
+                          {
+                            noteId: noteIdRef.current,
+                            title: titleRef.current,
+                            content: contentRef.current,
+                            selectionStart: selectionTools.start,
+                            selectionEnd: selectionTools.end,
+                          },
+                          item.action
+                        );
+                        setSelectionTools(null);
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+              </div>,
+              document.body
+            )}
         </div>
       </div>
     </div>

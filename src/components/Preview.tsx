@@ -196,8 +196,8 @@ function Preview({ note, showLineNumbers = false }: PreviewProps) {
 
   return (
     <PreviewConfigContext.Provider value={config}>
-      <div className="preview-pane flex-1 flex flex-col overflow-hidden print-area">
-        <div className="preview-scroll flex-1 overflow-y-auto scrollbar-thin">
+      <div className="preview-pane flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden print-area">
+        <div className="preview-scroll flex-1 min-w-0 min-h-0 overflow-auto scrollbar-thin">
           <div className="preview-reading-surface">
             <div className="preview-kicker">Preview</div>
             <div className="prose prose-sm max-w-none">

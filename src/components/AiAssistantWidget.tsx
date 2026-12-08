@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useAiChat } from "@hooks/useAiChat";
 import { useNoteAgent } from "@hooks/useNoteAgent";
 import type { NoteAgentHost } from "@utils/noteAgent";
@@ -7,6 +8,7 @@ import { AiChatPanel, type TtsPanelConfig } from "./AiChatPanel";
 import type { AvatarAnimation, AvatarMode, AvatarSkin, AvatarState } from "@types";
 import type {
   AiNoteActionResult,
+  AiSelectionRequest,
   AiNoteApplyMode,
   AiNoteApplyPreview,
   AiNoteContext,
@@ -23,6 +25,11 @@ const TIP_WIDTH = 220;
 const TIP_GAP = 12;
 
 export interface AiAssistantWidgetProps {
+  selectionRequest?: AiSelectionRequest | null;
+  workspaceTarget?: HTMLElement | null;
+  workspaceActive?: boolean;
+  onOpenWorkspace?: () => void;
+  referenceRequest?: { noteId: string } | null;
   hidden: boolean;
   noteId: string | null;
   noteTitle: string | null;
@@ -73,8 +80,12 @@ function clampPos(x: number, y: number): { x: number; y: number } {
 }
 
 export function AiAssistantWidget({
+  workspaceTarget,
+  workspaceActive,
+  onOpenWorkspace,
+  referenceRequest,
+  selectionRequest,
   hidden,
-  noteId,
   noteTitle,
   noteContent,
   avatarTips,
@@ -246,7 +257,8 @@ export function AiAssistantWidget({
         if (moved) {
           onPosChange(clampPos(origin.x + (ev.clientX - startX), origin.y + (ev.clientY - startY)));
         } else {
-          setPanelOpen(o => !o);
+          if (onOpenWorkspace) onOpenWorkspace();
+          else setPanelOpen(o => !o);
         }
       };
 
@@ -259,7 +271,7 @@ export function AiAssistantWidget({
       document.addEventListener("pointercancel", onCancel);
       dragCleanupRef.current = cleanup;
     },
-    [botPos, onPosChange]
+    [botPos, onPosChange, onOpenWorkspace]
   );
 
   const handleClosePanel = useCallback(() => {
@@ -280,12 +292,50 @@ export function AiAssistantWidget({
     hoverGraceTimerRef.current = window.setTimeout(() => setHoverGrace(false), 220);
   }, []);
 
-  if (hidden) return null;
+  if (hidden && !workspaceTarget) return null;
+
+  const panel = (
+    <AiChatPanel
+      embedded={!!workspaceTarget}
+      referenceRequest={referenceRequest}
+      selectionRequest={selectionRequest}
+      anchor={botPos}
+      noteTitle={noteTitle}
+      keyMissing={keyMissing}
+      tts={tts}
+      agent={agent}
+      speech={speech}
+      quickPrompts={quickPrompts}
+      getNoteContext={getNoteContext}
+      getReferenceNotes={agentHost.getNotes}
+      createNoteApplyPreview={createNoteApplyPreview}
+      onApplyNotePreview={onApplyNotePreview}
+      canUndoNoteApply={canUndoNoteApply}
+      onUndoNoteApply={onUndoNoteApply}
+      uiStyle={resolvedUiStyle}
+      themeStyle={uiThemeVariables}
+      onToggleTtsAuto={onToggleTtsAuto}
+      onToggleTtsEngine={onToggleTtsEngine}
+      chats={chat.chats}
+      activeChat={chat.activeChat}
+      activeChatId={chat.activeChatId}
+      onSelectChat={chat.setActiveChatId}
+      streaming={chat.streaming}
+      error={chat.error}
+      onSend={chat.send}
+      onStop={chat.stop}
+      onNewChat={chat.newChat}
+      onDeleteChat={chat.deleteChat}
+      onClose={handleClosePanel}
+      onOpenSettings={onOpenSettings}
+    />
+  );
 
   return (
     <>
       <div
         ref={botRef}
+        hidden={hidden || workspaceActive}
         className={`ai-bot ai-bot--circle ai-bot--${avatarState} ${dragging ? "ai-bot--dragging" : ""}`}
         data-animation={avatarAnimation}
         style={{
@@ -301,7 +351,8 @@ export function AiAssistantWidget({
         onKeyDown={e => {
           if (e.key !== "Enter" && e.key !== " ") return;
           e.preventDefault();
-          setPanelOpen(open => !open);
+          if (onOpenWorkspace) onOpenWorkspace();
+          else setPanelOpen(open => !open);
         }}
         role="button"
         tabIndex={0}
@@ -311,7 +362,7 @@ export function AiAssistantWidget({
         title="AI 助手：点击对话，按住拖动"
       />
 
-      {showTip && (
+      {showTip && !workspaceActive && !hidden && (
         <div
           className={`ai-avatar-tip ai-ui--${resolvedUiStyle} ${tipOnLeft ? "ai-avatar-tip--left" : "ai-avatar-tip--right"}`}
           style={{ ...uiThemeVariables, left: tipLeft, top: tipTop }}
@@ -330,40 +381,7 @@ export function AiAssistantWidget({
         </div>
       )}
 
-      {panelOpen && (
-        <AiChatPanel
-          key={noteId ?? "no-note"}
-          anchor={botPos}
-          noteTitle={noteTitle}
-          keyMissing={keyMissing}
-          tts={tts}
-          agent={agent}
-          speech={speech}
-          quickPrompts={quickPrompts}
-          getNoteContext={getNoteContext}
-          getReferenceNotes={agentHost.getNotes}
-          createNoteApplyPreview={createNoteApplyPreview}
-          onApplyNotePreview={onApplyNotePreview}
-          canUndoNoteApply={canUndoNoteApply}
-          onUndoNoteApply={onUndoNoteApply}
-          uiStyle={resolvedUiStyle}
-          themeStyle={uiThemeVariables}
-          onToggleTtsAuto={onToggleTtsAuto}
-          onToggleTtsEngine={onToggleTtsEngine}
-          chats={chat.chats}
-          activeChat={chat.activeChat}
-          activeChatId={chat.activeChatId}
-          onSelectChat={chat.setActiveChatId}
-          streaming={chat.streaming}
-          error={chat.error}
-          onSend={chat.send}
-          onStop={chat.stop}
-          onNewChat={chat.newChat}
-          onDeleteChat={chat.deleteChat}
-          onClose={handleClosePanel}
-          onOpenSettings={onOpenSettings}
-        />
-      )}
+      {workspaceTarget ? createPortal(panel, workspaceTarget) : panelOpen && panel}
     </>
   );
 }
