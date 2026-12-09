@@ -1729,6 +1729,103 @@
   flex-wrap: wrap;
   align-items: center;
 }
+
+.review-config-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 8px 24px;
+  border-bottom: 1px solid hsl(var(--border));
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+}
+
+.review-config-status[role="alert"] {
+  color: hsl(var(--destructive));
+}
+
+.review-history-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.review-preflight {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+  max-height: min(250px, 30vh);
+  overflow: auto;
+  padding: 10px 24px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.2);
+  font-size: 12px;
+}
+
+.review-config-status > .review-preflight {
+  flex-basis: 100%;
+}
+
+.review-preflight summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.review-preflight ul {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.review-preflight li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.review-preflight li span {
+  color: hsl(var(--muted-foreground));
+}
+.review-preflight [data-state="pass"] strong {
+  color: hsl(var(--success));
+}
+.review-preflight [data-state="block"] strong,
+.review-preflight-blocks {
+  color: hsl(var(--destructive));
+}
+.review-preflight [data-state="warn"] strong {
+  color: hsl(var(--primary));
+}
+.review-history-panel label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.review-history-panel select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  background: hsl(var(--card));
+}
+.review-history-panel article {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.review-history-panel details {
+  padding: 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 10px;
+}
+.review-history-panel summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+.review-history-panel details pre {
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin-top: 8px;
+  font-size: 12px;
+}
 .review-workflow-actions button {
   border: 1px solid hsl(var(--border));
   border-radius: 9px;

@@ -69,6 +69,7 @@ export interface StreamAiOptions {
   }[];
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  onFinishReason?: (reason: string) => void;
 }
 
 export function buildAiCompletionUrl(baseUrl: string, useProxy = import.meta.env.DEV): string {
@@ -236,9 +237,11 @@ export async function streamAiCompletion(options: StreamAiOptions): Promise<stri
 
         try {
           const json = JSON.parse(payload) as {
-            choices?: { delta?: { content?: string } }[];
+            choices?: { delta?: { content?: string }; finish_reason?: string }[];
           };
           const delta = json.choices?.[0]?.delta?.content;
+          const finishReason = json.choices?.[0]?.finish_reason;
+          if (finishReason) options.onFinishReason?.(finishReason);
           if (delta) {
             full += delta;
             onDelta(delta);
