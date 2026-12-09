@@ -4,7 +4,25 @@ import path from "path";
 import { AI_PROVIDER_PRESETS } from "./src/utils/aiClient";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "local-desktop-identity",
+      configureServer(server) {
+        server.middlewares.use("/__markdown_notes_local", (_request, response) => {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.end(
+            JSON.stringify({
+              root: path.resolve(__dirname),
+              pid: process.pid,
+              token: process.env.MD_NOTES_DESKTOP_TOKEN ?? null,
+            })
+          );
+        });
+      },
+    },
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
