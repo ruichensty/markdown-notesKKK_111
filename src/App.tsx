@@ -64,6 +64,12 @@ import { applyAccent } from "./constants/accents";
 import { BUILT_IN_QUICK_PROMPTS } from "./constants/aiPrompts";
 import { ReviewWorkflow } from "@components/ReviewWorkflow";
 import { LoginPage } from "@components/LoginPage";
+import {
+  resolveReviewEvidence,
+  type ReviewEvidence,
+  type ReviewEvidenceRequest,
+  type ReviewLocateResult,
+} from "@utils/reviewEvidence";
 
 const Preview = lazy(() => import("./components/Preview"));
 const ParticleBackground = lazy(() => import("./components/ParticleBackground"));
@@ -341,6 +347,7 @@ function AppContent() {
     token: number;
   } | null>(null);
   const searchTokenRef = useRef(0);
+  const [evidenceRequest, setEvidenceRequest] = useState<ReviewEvidenceRequest | null>(null);
   const [resolvingConflict, setResolvingConflict] = useState(false);
   const handleResolveConflict = useCallback(
     async (keepCopy: boolean) => {
@@ -717,6 +724,7 @@ function AppContent() {
 
   const handleNoteSelect = useCallback(
     (id: string) => {
+      setEvidenceRequest(null);
       setCurrentNoteId(id);
       if (isMobile) {
         setSidebarOpen(false);
@@ -726,6 +734,48 @@ function AppContent() {
     },
     [isMobile, setCurrentNoteId]
   );
+  const handleLocateReviewEvidence = useCallback(
+    (evidence: ReviewEvidence): ReviewLocateResult => {
+      const target = allNotes.find(note => note.id === evidence.note.id && !note.deletedAt);
+      if (!target)
+        return { ok: false, message: "原笔记已删除或不在当前笔记库中；下方仍可查看审核时的原文" };
+      if (conflictNoteId)
+        return { ok: false, message: "请先处理笔记冲突，再定位当前笔记；下方仍可查看审核快照" };
+      const draft = editorRef.current?.getSnapshot();
+      if (draft && draft.noteId !== target.id) {
+        const previous = allNotes.find(note => note.id === draft.noteId);
+        if (!previous || previous.content !== draft.content || previous.title !== draft.title)
+          return { ok: false, message: "当前编辑器有未保存的修改，请先保存再定位其他笔记" };
+      }
+      const content = draft?.noteId === target.id ? draft.content : target.content;
+      const resolved = resolveReviewEvidence(evidence, content);
+      if (!resolved.ok) return resolved;
+      handleNoteSelect(target.id);
+      setSelectedFolderId(null);
+      setSearchRequest(null);
+      setEvidenceRequest({
+        noteId: target.id,
+        expectedContent: content,
+        start: resolved.start,
+        end: resolved.end,
+        token: ++searchTokenRef.current,
+      });
+      setViewMode(!isMobile && viewMode === "split" ? "split" : "editor");
+      setWorkflowOpen(false);
+      setAiWorkspaceOpen(false);
+      return {
+        ok: true,
+        message: resolved.moved
+          ? "笔记已更新，已按唯一匹配的引用原文定位"
+          : "已打开笔记并选中引用原文",
+      };
+    },
+    [allNotes, conflictNoteId, handleNoteSelect, isMobile, viewMode]
+  );
+  const handleReturnReview = useCallback(() => {
+    setWorkflowOpen(true);
+    setAiWorkspaceOpen(false);
+  }, []);
 
   const handleExportMenuToggle = useCallback(() => {
     setShowExportMenu(prev => !prev);
@@ -1451,6 +1501,7 @@ function AppContent() {
               preferredNoteId={workflowNoteId}
               config={aiConfig}
               onSettings={handleOpenAiSettings}
+              onLocateEvidence={handleLocateReviewEvidence}
             />
           </div>
           <div
@@ -1506,6 +1557,8 @@ function AppContent() {
                       onSave={handleEditorSave}
                       onDraftStateChange={setEditorDirty}
                       searchRequest={searchRequest}
+                      evidenceRequest={evidenceRequest}
+                      onReturnReview={handleReturnReview}
                       fontSize={settings.fontSize}
                       lineHeight={settings.lineHeight}
                       fontFamily={settings.fontFamily}

@@ -8,6 +8,8 @@ export function PythonWorkflowNode({
   getInput,
   onTestingChange,
   runLogs,
+  initialTestReport,
+  canDisable = true,
 }: {
   config: PythonStepConfig;
   disabled: boolean;
@@ -15,11 +17,13 @@ export function PythonWorkflowNode({
   getInput: () => Omit<PythonStepInput, "report">;
   onTestingChange: (busy: boolean) => void;
   runLogs: string;
+  initialTestReport?: string;
+  canDisable?: boolean;
 }) {
   const controller = useRef<AbortController | null>(null);
   const [testing, setTesting] = useState(false);
   const [sample, setSample] = useState(
-    "## 示例审核报告\n\n- 文档包含标题。\n- 规则依据需要人工复核。"
+    initialTestReport ?? "## 示例审核报告\n\n- 文档包含标题。\n- 规则依据需要人工复核。"
   );
   const [logs, setLogs] = useState("");
   const [output, setOutput] = useState("");
@@ -67,7 +71,7 @@ export function PythonWorkflowNode({
         <input
           type="checkbox"
           checked={config.enabled}
-          disabled={disabled}
+          disabled={disabled || !canDisable}
           onChange={event => onChange({ ...config, enabled: event.target.checked })}
         />
         启用 Python 代码节点
@@ -99,6 +103,7 @@ export function PythonWorkflowNode({
             onChange({ ...config, code: event.target.value });
             setOutput("");
             setError("");
+            setLogs("");
           }}
         />
       </label>
@@ -112,7 +117,12 @@ export function PythonWorkflowNode({
             maxLength={1000000}
             value={sample}
             disabled={disabled || !config.enabled}
-            onChange={event => setSample(event.target.value)}
+            onChange={event => {
+              setSample(event.target.value);
+              setOutput("");
+              setError("");
+              setLogs("");
+            }}
           />
         </label>
         <div className="review-workflow-actions">

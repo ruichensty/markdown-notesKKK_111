@@ -7,6 +7,7 @@ export const REVIEW_HISTORY_KEY = "review-history-v1";
 export const REVIEW_HISTORY_LIMIT = 30;
 const MAX_CHARS = 3000000;
 export interface ReviewHistoryRecord {
+  codeEdited?: boolean;
   python?: PythonStepConfig;
   version: 1;
   id: string;
@@ -27,6 +28,7 @@ export interface ReviewHistoryRecord {
   rootRunId?: string;
 }
 type StartInput = {
+  codeEdited?: boolean;
   python?: PythonStepConfig;
   note: AgentNote;
   rule: { name: string; text: string; method: string };
@@ -52,6 +54,13 @@ export function validateReviewHistory(value: unknown): ReviewHistoryRecord[] {
     throw new Error("审核历史格式或数量无效");
   const ids = new Set<string>();
   for (const item of value as ReviewHistoryRecord[]) {
+    if (
+      item?.codeEdited !== undefined &&
+      (typeof item.codeEdited !== "boolean" ||
+        (item.codeEdited &&
+          (!item.parentId || !item.python?.enabled || !item.checkpoint?.codeInputReport)))
+    )
+      throw new Error("代码修改记录无效");
     if (item.python !== undefined && !validPythonStep(item.python))
       throw new Error("历史 Python 节点配置无效");
     if (
@@ -169,6 +178,7 @@ export async function startReviewHistory(input: StartInput): Promise<ReviewHisto
   return locked(async () => {
     const startedAt = Date.now();
     const record: ReviewHistoryRecord = {
+      ...(input.codeEdited ? { codeEdited: true } : {}),
       ...(input.python ? { python: { ...input.python } } : {}),
       version: 1,
       id:

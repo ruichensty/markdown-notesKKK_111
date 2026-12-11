@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ReviewReport } from "./ReviewReport";
+import type { ReviewEvidence, ReviewLocateResult } from "@utils/reviewEvidence";
 import type { AgentNote } from "@utils/noteAgent";
 import type { AiChatConfig } from "@hooks/useAiChat";
 import {
@@ -15,6 +15,14 @@ import { ReviewPreflightPanel } from "./ReviewPreflightPanel";
 import { checkReviewPreflight } from "@utils/reviewPreflight";
 import { DEFAULT_PYTHON_CODE, type PythonStepConfig } from "@utils/pythonRunner";
 import { PythonWorkflowNode } from "./PythonWorkflowNode";
+import { ReviewNodeInspector } from "./ReviewNodeInspector";
+import {
+  inspectReviewNode,
+  REVIEW_NODE_LABELS,
+  reviewProviderLabel,
+  type ReviewInspectionSource,
+} from "@utils/reviewNodeInspection";
+import { canEditPythonRetry, preparePythonRetry } from "@utils/reviewPythonRetry";
 import {
   listReviewHistory,
   startReviewHistory,
@@ -33,7 +41,7 @@ import {
   type ReviewConfigInput,
 } from "@utils/reviewWorkflowConfig";
 
-const WORKFLOW_NODES = ["选择笔记", "输入规则", "AI 审核", "二次复核", "Python 代码", "输出报告"];
+const WORKFLOW_NODES = REVIEW_NODE_LABELS;
 
 export function ReviewWorkflow({
   notes,
@@ -41,12 +49,14 @@ export function ReviewWorkflow({
   preferredNoteId,
   config,
   onSettings,
+  onLocateEvidence,
 }: {
   notes: AgentNote[];
   getNotes: () => AgentNote[];
   preferredNoteId: string;
   config: AiChatConfig;
   onSettings: () => void;
+  onLocateEvidence?: (evidence: ReviewEvidence) => ReviewLocateResult;
 }) {
   const [noteId, setNoteId] = useState(preferredNoteId);
   const [lastPreferred, setLastPreferred] = useState(preferredNoteId);
@@ -99,6 +109,9 @@ export function ReviewWorkflow({
   const [historyMessage, setHistoryMessage] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [resumeCandidate, setResumeCandidate] = useState<ReviewHistoryRecord | null>(null);
+  const [resumeEditing, setResumeEditing] = useState(false);
+  const [resumeCode, setResumeCode] = useState("");
+  const [inspectDraft, setInspectDraft] = useState(false);
   const [lastAttemptId, setLastAttemptId] = useState("");
   const [activePreflight, setActivePreflight] = useState<ReturnType<
     typeof checkReviewPreflight
@@ -117,6 +130,44 @@ export function ReviewWorkflow({
   const [reportTitle, setReportTitle] = useState("审核报告");
   const [exporting, setExporting] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  const resumePanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (resumeCandidate) {
+      resumePanelRef.current?.scrollIntoView?.({ block: "start" });
+      resumePanelRef.current?.focus({ preventScroll: true });
+    }
+  }, [resumeCandidate, resumeEditing]);
+  const latestAttempt = history.find(record => record.id === lastAttemptId);
+  const inspectionSource: ReviewInspectionSource =
+    latestAttempt && !inspectDraft
+      ? { ...latestAttempt, ...(busy ? { stage, status: "running" as const, report } : {}) }
+      : {
+          note: notes.find(note => note.id === noteId) ?? null,
+          rule: {
+            name: rules?.name ?? "",
+            text: rulePreview?.text ?? "",
+            method: rulePreview?.method ?? "",
+          },
+          ruleConfirmed: !!confirmedPreview,
+          prompt,
+          recheck,
+          python,
+          model: config.model,
+          provider: reviewProviderLabel(config.baseUrl),
+          status: "preview",
+          stage: -1,
+          report: "",
+          error: "",
+        };
+  const inspectionLabel =
+    latestAttempt && !inspectDraft ? `执行记录 ${latestAttempt.id}` : "待运行配置";
+  const openResume = (record: ReviewHistoryRecord, edit = false) => {
+    if (configLocked) return;
+    if (edit && !canEditPythonRetry(record)) return;
+    setResumeEditing(edit);
+    setResumeCode(record.python?.code ?? "");
+    setResumeCandidate(record);
+  };
   useEffect(() => {
     let cancelled = false;
     listReviewHistory()
@@ -200,7 +251,7 @@ export function ReviewWorkflow({
           confirmed: true,
           prompt: resumeCandidate.prompt,
           recheck: resumeCandidate.recheck,
-          python: resumeCandidate.python,
+          python: resumeEditing ? { enabled: true, code: resumeCode } : resumeCandidate.python,
           config,
           checkpoint: resumeCandidate.checkpoint,
           source: resumeCandidate,
@@ -337,8 +388,18 @@ export function ReviewWorkflow({
     },
     []
   );
-  const run = async (resumeRecord?: ReviewHistoryRecord) => {
+  const run = async (resumeRecord?: ReviewHistoryRecord, editedCode?: string) => {
     if (controller.current || configLocked) return;
+    let editedRetry: ReturnType<typeof preparePythonRetry> | undefined;
+    if (editedCode !== undefined) {
+      try {
+        if (!resumeRecord) throw new Error("请选择包含完整 Python 输入的历史任务");
+        editedRetry = preparePythonRetry(resumeRecord, editedCode);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        return;
+      }
+    }
     if (!resumeRecord && (!confirmedPreview || !rulePreview)) {
       setError("请先预览规则并确认内容后再运行审核");
       return;
@@ -357,7 +418,8 @@ export function ReviewWorkflow({
         : rulePreview;
     const runPrompt = resumeRecord?.prompt ?? prompt;
     const runRecheck = resumeRecord?.recheck ?? recheck;
-    const runPython = resumeRecord ? resumeRecord.python : { ...python };
+    const runPython = editedRetry?.python ?? (resumeRecord ? resumeRecord.python : { ...python });
+    const runCheckpoint = editedRetry?.checkpoint ?? resumeRecord?.checkpoint;
     if (!note || !runRules || !runPreview) {
       setComplete(false);
       setError("请先选择待审核笔记和规则文件");
@@ -374,7 +436,7 @@ export function ReviewWorkflow({
       recheck: runRecheck,
       config,
       historyReady: historyLoaded && !historyReadFailed,
-      checkpoint: resumeRecord?.checkpoint,
+      checkpoint: runCheckpoint,
       source: resumeRecord,
     });
     if (!executionCheck.canRun) {
@@ -382,7 +444,7 @@ export function ReviewWorkflow({
       return;
     }
     setActivePreflight(executionCheck);
-    if (resumeRecord) {
+    if (resumeRecord && executionCheck.reviewCalls > 0) {
       let provider = "";
       try {
         provider = new URL(config.baseUrl, location.origin).origin;
@@ -400,16 +462,21 @@ export function ReviewWorkflow({
     controller.current = task;
     setBusy(true);
     setComplete(false);
-    setReport(resumeRecord?.checkpoint?.initialReport ?? "");
+    setReport(runCheckpoint?.codeInputReport ?? runCheckpoint?.initialReport ?? "");
     setShowHistory(false);
     setError("");
     setStage(-1);
     setCodeLogs("");
+    setInspectDraft(false);
     if (resumeRecord) setPython(runPython ?? { enabled: false, code: DEFAULT_PYTHON_CODE });
     setReportTitle(`${note.title || "未命名笔记"}-审核报告`);
     let historyRecord: ReviewHistoryRecord | null = null;
-    let partialReport = resumeRecord?.checkpoint?.initialReport ?? "";
+    let partialReport = runCheckpoint?.codeInputReport ?? runCheckpoint?.initialReport ?? "";
     let lastStage = -1;
+    const runConfig =
+      resumeRecord && executionCheck.reviewCalls === 0
+        ? { baseUrl: resumeRecord.provider, model: resumeRecord.model, apiKey: "" }
+        : { ...config };
     const archive = async (
       status: "completed" | "failed" | "stopped",
       reportText: string,
@@ -437,14 +504,15 @@ export function ReviewWorkflow({
     );
     try {
       historyRecord = await startReviewHistory({
+        codeEdited: !!editedRetry,
         python: runPython,
         note: { id: note.id, title: note.title, content: note.content },
         rule: { name: runRules.name, text: runPreview.text, method: runPreview.method },
         prompt: runPrompt,
         recheck: runRecheck,
-        model: config.model,
-        baseUrl: config.baseUrl,
-        checkpoint: resumeRecord?.checkpoint,
+        model: runConfig.model,
+        baseUrl: runConfig.baseUrl,
+        checkpoint: runCheckpoint,
         parentId: resumeRecord?.id,
         rootRunId: resumeRecord ? (resumeRecord.rootRunId ?? resumeRecord.id) : undefined,
       });
@@ -461,12 +529,16 @@ export function ReviewWorkflow({
           confirmedRules: runPreview,
           prompt: runPrompt,
           recheck: runRecheck,
-          checkpoint: resumeRecord?.checkpoint,
+          checkpoint: runCheckpoint,
           onCheckpoint: async checkpoint => {
             await saveReviewCheckpoint(attemptId, checkpoint);
+            if (checkpoint.codeInputReport && !checkpoint.finalReport) {
+              partialReport = checkpoint.codeInputReport;
+              setReport(checkpoint.codeInputReport);
+            }
             setHistory(await listReviewHistory());
           },
-          config: { ...config },
+          config: runConfig,
           signal: task.signal,
           onStage: value => {
             lastStage = value;
@@ -534,6 +606,11 @@ export function ReviewWorkflow({
           <p>笔记 + 规则 → AI 审核{python.enabled ? " → Python 处理" : ""} → 审核报告</p>
         </div>
         <div className="review-workflow-actions">
+          {latestAttempt && (
+            <button type="button" disabled={busy} onClick={() => setInspectDraft(value => !value)}>
+              {inspectDraft ? "查看本次执行数据" : "查看当前配置数据"}
+            </button>
+          )}
           <button type="button" onClick={() => setShowHistory(current => !current)}>
             {showHistory ? "返回当前报告" : `审核历史（${history.length}）`}
           </button>
@@ -566,23 +643,63 @@ export function ReviewWorkflow({
         <ReviewPreflightPanel result={busy && activePreflight ? activePreflight : checklist} />
       )}
       {resumeCandidate && (
-        <div className="review-config-status" role="region" aria-label="确认继续审核">
+        <div
+          className="review-config-status review-resume-panel"
+          ref={resumePanelRef}
+          tabIndex={-1}
+          role="region"
+          aria-label="确认继续审核"
+        >
           {resumeChecklist && (
             <ReviewPreflightPanel result={resumeChecklist} title="继续任务前检查" />
           )}
           <p>
             继续「{resumeCandidate.note.title}
-            」：将使用该历史记录的笔记、确认规则、提示词及 Python
-            脚本快照，不带入当前编辑内容。起点：
+            」：将使用该历史记录的笔记、确认规则、提示词及 Python 脚本快照，不带入当前编辑内容。
+            {resumeEditing
+              ? "本次仅将 Python 脚本替换为下方编辑后的版本，创建新的关联记录，不覆盖原记录。"
+              : ""}
+            起点：
             {resumeCandidate.checkpoint?.finalReport
               ? "保存已完成结果"
               : resumeCandidate.checkpoint?.codeInputReport && resumeCandidate.python?.enabled
-                ? "Python 代码节点（使用历史脚本）"
+                ? resumeEditing
+                  ? "Python 代码节点（使用修改后的脚本）"
+                  : "Python 代码节点（使用历史脚本）"
                 : resumeCandidate.checkpoint?.initialReport && resumeCandidate.recheck
                   ? "二次复核"
                   : "AI 审核（重新执行该节点）"}
             。需要重新执行的 AI 请求可能再次计费。
           </p>
+          {resumeEditing && (
+            <div className="review-resume-editor">
+              <p>
+                只重跑 Python 和报告输出，不再次调用
+                AI。试运行默认使用历史报告输入；修改测试报告不会改变正式续跑输入。
+              </p>
+              <details>
+                <summary>原脚本（只读）</summary>
+                <pre className="review-python-log">{resumeCandidate.python?.code}</pre>
+              </details>
+              <PythonWorkflowNode
+                key={resumeCandidate.id}
+                config={{ enabled: true, code: resumeCode }}
+                disabled={configLocked}
+                canDisable={false}
+                onChange={value => setResumeCode(value.code)}
+                initialTestReport={resumeCandidate.checkpoint?.codeInputReport}
+                getInput={() => ({
+                  note: {
+                    title: resumeCandidate.note.title,
+                    content: resumeCandidate.note.content,
+                  },
+                  rules: resumeCandidate.rule.text,
+                })}
+                onTestingChange={setCodeTesting}
+                runLogs=""
+              />
+            </div>
+          )}
           <div className="review-workflow-actions">
             <button
               type="button"
@@ -590,12 +707,12 @@ export function ReviewWorkflow({
               onClick={() => {
                 const record = resumeCandidate;
                 setResumeCandidate(null);
-                void run(record);
+                void run(record, resumeEditing ? resumeCode : undefined);
               }}
             >
-              确认继续
+              {resumeEditing ? "使用新代码继续" : "确认继续"}
             </button>
-            <button type="button" onClick={() => setResumeCandidate(null)}>
+            <button type="button" disabled={codeTesting} onClick={() => setResumeCandidate(null)}>
               取消继续
             </button>
           </div>
@@ -853,6 +970,12 @@ export function ReviewWorkflow({
               {index === 5 && (
                 <p>生成只读报告，支持 Markdown 下载和 PDF 打印保存，不修改原笔记。</p>
               )}
+              <ReviewNodeInspector
+                key={`${latestAttempt?.id ?? "draft"}-${inspectDraft}`}
+                name={label}
+                data={inspectReviewNode(inspectionSource, index)}
+                sourceLabel={inspectionLabel}
+              />
             </section>
           ))}
         </div>
@@ -860,11 +983,13 @@ export function ReviewWorkflow({
           {showHistory && (
             <ReviewHistoryPanel
               records={history}
-              busy={busy || historyBusy || !historyLoaded}
+              busy={configLocked}
               onRefresh={() => void changeHistory()}
               onDelete={id => void changeHistory(() => deleteReviewHistory(id))}
               onClear={() => void changeHistory(clearReviewHistory)}
-              onResume={setResumeCandidate}
+              onResume={record => openResume(record)}
+              onEditPython={record => openResume(record, true)}
+              onLocateEvidence={onLocateEvidence}
             />
           )}
           <div hidden={showHistory}>
@@ -878,9 +1003,7 @@ export function ReviewWorkflow({
               <button
                 type="button"
                 disabled={configLocked}
-                onClick={() =>
-                  setResumeCandidate(history.find(record => record.id === lastAttemptId) ?? null)
-                }
+                onClick={() => openResume(history.find(record => record.id === lastAttemptId)!)}
               >
                 从检查点重试
               </button>
@@ -896,10 +1019,22 @@ export function ReviewWorkflow({
                     ? "未完成，请处理问题后重新运行"
                     : "选择笔记并上传规则，运行后在这里查看报告。"}
             </p>
+            {error && latestAttempt && canEditPythonRetry(latestAttempt) && (
+              <button
+                type="button"
+                disabled={configLocked}
+                onClick={() => openResume(latestAttempt, true)}
+              >
+                修改代码并继续
+              </button>
+            )}
             {report && (
-              <div className="prose prose-sm max-w-none">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{report}</ReactMarkdown>
-              </div>
+              <ReviewReport
+                key={lastAttemptId}
+                content={report}
+                note={latestAttempt?.note}
+                onLocate={onLocateEvidence}
+              />
             )}
             <div className="review-workflow-actions">
               <button

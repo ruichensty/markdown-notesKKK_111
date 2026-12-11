@@ -22,7 +22,7 @@ describe("Python review node", () => {
   });
   it("resumes at Python without repeating an already completed recheck", async () => {
     mocks.python.mockResolvedValue("最终报告");
-    await expect(runReviewWorkflow({...options(),recheck:true,checkpoint:{initialReport:"初审",codeInputReport:"已完成复核"}})).resolves.toBe("最终报告");
+    await expect(runReviewWorkflow({...options(),config:{baseUrl:"",apiKey:"",model:""},recheck:true,checkpoint:{initialReport:"初审",codeInputReport:"已完成复核"}})).resolves.toBe("最终报告");
     expect(mocks.ai).not.toHaveBeenCalled();
     expect(mocks.python.mock.calls[0][0].input.report).toBe("已完成复核");
   });

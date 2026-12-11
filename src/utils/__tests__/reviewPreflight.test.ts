@@ -6,6 +6,11 @@ function input(): ReviewPreflightInput {
   return { mode: "audit", note: { id: "n1", title: "笔记", content: "正文" }, rules, preview: { file: rules, text: "确认文本", method: "local" }, confirmed: true, prompt: "审核", recheck: false, config, historyReady: true };
 }
 describe("review preflight", () => {
+  it('does not require AI settings for a Python-only retry',()=>{
+    const result=checkReviewPreflight({...input(),mode:'resume',recheck:true,python:{enabled:true,code:"output=inputs['report']"},checkpoint:{initialReport:'初审',codeInputReport:'完整复核'},source:{provider:'https://original.test',model:'original'},config:{baseUrl:'',apiKey:'',model:''}});
+    expect(result.canRun).toBe(true);expect(result.reviewCalls).toBe(0);
+    expect(result.items.some(item=>['url','key','model','source'].includes(item.id))).toBe(false);
+  });
   it("checks Python code and accounts for saved input when resuming", () => {
     expect(checkReviewPreflight({...input(), python:{enabled:true,code:" "}}).canRun).toBe(false);
     const result = checkReviewPreflight({...input(), recheck:true, python:{enabled:true,code:"output='x'"}, checkpoint:{initialReport:"初审",codeInputReport:"复核"}});

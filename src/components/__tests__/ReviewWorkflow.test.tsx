@@ -1,12 +1,13 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ run: vi.fn(), preview: vi.fn(), get: vi.fn(), set: vi.fn(), stored: null as unknown, history: null as unknown }));
 vi.mock("@/storage/libraryStorage", () => ({ idbGetSetting: mocks.get, idbSetSetting: mocks.set }));
 vi.mock("@utils/reviewWorkflow", () => ({ DEFAULT_REVIEW_PROMPT: "按规则逐条检查", runReviewWorkflow: mocks.run, prepareReviewRules: mocks.preview }));
 import { ReviewWorkflow } from "../ReviewWorkflow";
+import type { ReviewHistoryRecord } from "@utils/reviewHistory";
 const note = { id: "n1", title: "待审核笔记", content: "完整正文" };
-async function setup() {
-  const view = render(<ReviewWorkflow notes={[note]} getNotes={() => [note]} preferredNoteId="n1" config={{ baseUrl: "https://api.deepseek.com/v1", apiKey: "test", model: "deepseek-flash" }} onSettings={vi.fn()} />);
+async function setup(overrides = {}) {
+  const view = render(<ReviewWorkflow notes={[note]} getNotes={() => [note]} preferredNoteId="n1" config={{ baseUrl: "https://api.deepseek.com/v1", apiKey: "test", model: "deepseek-flash", ...overrides }} onSettings={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "保存配置" })).toBeEnabled());
   return view;
 }
@@ -22,6 +23,33 @@ beforeEach(() => {
   mocks.set.mockImplementation(async (key: string, value: unknown) => { if (key === "review-history-v1") mocks.history = value; else mocks.stored = value; });
 });
 describe("review workflow UI", () => {
+  it('edits failed Python code after remount and preserves original snapshots without AI credentials',async()=>{
+    mocks.run.mockImplementationOnce(async options=>{options.onStage(4);await options.onCheckpoint({initialReport:'完整初审',codeInputReport:'保存的复核报告'});throw new Error('旧脚本异常');});
+    const view=await setup();
+    fireEvent.change(screen.getByLabelText('上传规则文件'),{target:{files:[new File(['规则'],'edit.md')]}});await confirmRules();
+    fireEvent.click(screen.getByLabelText('启用 Python 代码节点'));
+    const oldCode="raise ValueError('old')";
+    fireEvent.change(screen.getByLabelText('Python 代码'),{target:{value:oldCode}});
+    fireEvent.click(screen.getByRole('button',{name:'运行审核'}));
+    await waitFor(()=>expect((mocks.history as ReviewHistoryRecord[])[0]?.status).toBe('failed'));
+    const original=JSON.parse(JSON.stringify((mocks.history as ReviewHistoryRecord[])[0]));
+    view.unmount();await setup({apiKey:'',baseUrl:'',model:''});
+    fireEvent.change(screen.getByLabelText('审核提示词'),{target:{value:'不应进入旧任务的新提示词'}});
+    fireEvent.click(screen.getByRole('button',{name:'审核历史（1）'}));
+    fireEvent.click(screen.getByRole('button',{name:'修改代码并继续'}));
+    const panel=screen.getByRole('region',{name:'确认继续审核'});
+    expect(within(panel).getByLabelText('测试报告')).toHaveValue('保存的复核报告');
+    const newCode="output=inputs['report']+'\\n已修正'";
+    fireEvent.change(within(panel).getByLabelText('Python 代码'),{target:{value:newCode}});
+    mocks.run.mockImplementationOnce(async options=>{await options.onCheckpoint({...options.checkpoint,finalReport:'修正后的最终报告'});return '修正后的最终报告';});
+    expect(within(panel).getByRole('button',{name:'使用新代码继续'})).toBeEnabled();
+    fireEvent.click(within(panel).getByRole('button',{name:'使用新代码继续'}));
+    await waitFor(()=>expect((mocks.history as ReviewHistoryRecord[])[0]?.status).toBe('completed'));
+    expect(mocks.run.mock.calls[1][0]).toMatchObject({python:{enabled:true,code:newCode},checkpoint:{initialReport:'完整初审',codeInputReport:'保存的复核报告'},note:original.note,prompt:original.prompt,config:{apiKey:''}});
+    const records=mocks.history as ReviewHistoryRecord[];
+    expect(records[0]).toMatchObject({codeEdited:true,parentId:original.id,rootRunId:original.rootRunId});
+    expect(records.find(record=>record.id===original.id)).toEqual(original);
+  });
   it("lists missing inputs before any AI call", async () => {
     await setup();
     expect(screen.getByText(/运行前检查 ·/)).toBeInTheDocument();

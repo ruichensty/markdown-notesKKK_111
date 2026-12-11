@@ -3,6 +3,7 @@ import type { AiChatConfig } from "@hooks/useAiChat";
 import type { AgentNote } from "./noteAgent";
 import type { ReviewCheckpoint, ReviewRulePreview } from "./reviewWorkflow";
 import { validPythonStep, type PythonStepConfig } from "./pythonRunner";
+import { remainingReviewCalls } from "./reviewProgress";
 
 export interface ReviewCheckItem {
   id: string;
@@ -68,7 +69,8 @@ export function checkReviewPreflight(input: ReviewPreflightInput) {
   } catch {
     urlValid = false;
   }
-  const needsCloud = input.mode !== "preview" || binary;
+  const needsCloud =
+    input.mode === "preview" ? binary : remainingReviewCalls(input.recheck, input.checkpoint) > 0;
   if (needsCloud) {
     add(
       "url",
@@ -146,7 +148,7 @@ export function checkReviewPreflight(input: ReviewPreflightInput) {
       "历史可读取，执行前还会尝试保存；未验证剩余空间",
       "历史尚未读取或读取失败，请进入审核历史刷新或处理存储问题"
     );
-    if (input.source)
+    if (input.source && needsCloud)
       add(
         "source",
         "继续任务的模型与服务商",
@@ -156,15 +158,7 @@ export function checkReviewPreflight(input: ReviewPreflightInput) {
       );
   }
   const reviewCalls =
-    input.mode === "preview" || input.checkpoint?.finalReport || input.checkpoint?.codeInputReport
-      ? 0
-      : input.checkpoint?.initialReport
-        ? input.recheck
-          ? 1
-          : 0
-        : input.recheck
-          ? 2
-          : 1;
+    input.mode === "preview" ? 0 : remainingReviewCalls(input.recheck, input.checkpoint);
   const previewCalls = parsingNeeded && provider?.id === "deepseek" ? 1 : 0;
   const uploads = parsingNeeded ? 1 : 0;
   if (needsCloud)

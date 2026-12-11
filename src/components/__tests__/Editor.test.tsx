@@ -14,6 +14,13 @@ function makeNote(id: string, content: string): Note {
 }
 
 describe("Editor draft lifecycle", () => {
+  it('normalizes Windows line endings when selecting evidence in the textarea',async()=>{
+    const content='# 标题\r\n引用原文\r\n结束';
+    render(<Editor note={makeNote('crlf',content)} onUpdate={vi.fn()} evidenceRequest={{noteId:'crlf',expectedContent:content,start:6,end:10,token:9}} />);
+    const textarea=screen.getByLabelText<HTMLTextAreaElement>('Markdown 编辑器');
+    await waitFor(()=>expect(textarea.selectionStart).toBe(5));
+    expect(textarea.value.slice(textarea.selectionStart,textarea.selectionEnd)).toBe('引用原文');
+  });
   it("formats only the selected text from the floating toolbar", async () => {
     render(<Editor note={makeNote("1", "前文目标后文")} onUpdate={vi.fn()} />);
     const textarea = screen.getByLabelText("Markdown 编辑器") as HTMLTextAreaElement;
@@ -65,6 +72,20 @@ describe("Editor draft lifecycle", () => {
     render(<Editor note={makeNote("1", "正文")} onUpdate={vi.fn()} onDraftStateChange={dirty} />);
     fireEvent.change(screen.getByLabelText("Markdown 编辑器"), { target: { value: "新正文" } });
     expect(dirty).toHaveBeenLastCalledWith(true);
+  });
+
+  it("selects exact evidence offsets and preserves unsaved editor text", async () => {
+    const content="# 标题\n问题原文\n下一行";
+    const onUpdate=vi.fn();
+    const view=render(<Editor note={makeNote("1",content)} onUpdate={onUpdate} evidenceRequest={{noteId:"1",expectedContent:content,start:5,end:9,token:1}} />);
+    const textarea=screen.getByLabelText<HTMLTextAreaElement>('Markdown 编辑器');
+    await waitFor(()=>expect(textarea.selectionStart).toBe(5));
+    expect(textarea.value.slice(textarea.selectionStart,textarea.selectionEnd)).toBe('问题原文');
+    expect(screen.getByRole('status')).toHaveTextContent('审核定位');
+    fireEvent.change(textarea,{target:{value:content+'\n未保存文字'}});
+    view.rerender(<Editor note={makeNote("1",content)} onUpdate={onUpdate} evidenceRequest={{noteId:"1",expectedContent:content,start:5,end:9,token:2}} />);
+    expect(textarea).toHaveValue(content+'\n未保存文字');
+    expect(screen.queryByText(/审核定位 ·/)).not.toBeInTheDocument();
   });
 
   it("locates a literal search match without treating punctuation as regex", async () => {

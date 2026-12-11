@@ -17,8 +17,11 @@ import { getFontStack } from "../constants/fonts";
 import { useEditorPosition } from "@hooks/useEditorPosition";
 import { createPortal } from "react-dom";
 import { getSelectionToolbarPosition } from "@utils/selectionPosition";
+import { scrollReviewSelection, type ReviewEvidenceRequest } from "@utils/reviewEvidence";
 
 interface EditorProps {
+  evidenceRequest?: ReviewEvidenceRequest | null;
+  onReturnReview?: () => void;
   onSelectionAi?: (snapshot: AiEditorSnapshot, action: "analyze" | "polish") => void;
   note: Note;
   onUpdate: (id: string, data: { title?: string; content?: string }) => void;
@@ -98,6 +101,8 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     onSave,
     onDraftStateChange,
     searchRequest,
+    evidenceRequest,
+    onReturnReview,
     fontSize = "md",
     lineHeight = 1.7,
     fontFamily = "mono",
@@ -137,11 +142,21 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     draftStateRef.current = onDraftStateChange;
   }, [onDraftStateChange]);
   const locatedRequestRef = useRef<number | null>(null);
+  const evidenceTokenRef = useRef<number | null>(null);
+  const [evidenceHighlight, setEvidenceHighlight] = useState<{
+    token: number;
+    content: string;
+    startLine: number;
+    endLine: number;
+  } | null>(null);
   const rememberPosition = useEditorPosition(
     textareaRef,
     note.id,
     !switching && content === note.content,
-    Boolean(searchRequest && searchRequest.noteId === note.id)
+    Boolean(
+      (searchRequest && searchRequest.noteId === note.id) ||
+      (evidenceRequest && evidenceRequest.noteId === note.id)
+    )
   );
   const { playKey, playEnter, playBackspace } = useTypingSound(typingSound);
 
@@ -237,6 +252,45 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     });
     return () => cancelAnimationFrame(frame);
   }, [searchRequest, note.id, note.content, switching, content]);
+
+  useEffect(() => {
+    if (
+      !evidenceRequest ||
+      evidenceRequest.noteId !== note.id ||
+      switching ||
+      content !== evidenceRequest.expectedContent ||
+      evidenceTokenRef.current === evidenceRequest.token
+    )
+      return;
+    if (
+      evidenceRequest.start < 0 ||
+      evidenceRequest.end <= evidenceRequest.start ||
+      evidenceRequest.end > content.length
+    )
+      return;
+    const frame = requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      const expected = evidenceRequest.expectedContent.replace(/\r\n?/g, "\n");
+      if (!textarea || textarea.value !== expected) return;
+      const start = evidenceRequest.expectedContent
+        .slice(0, evidenceRequest.start)
+        .replace(/\r\n?/g, "\n").length;
+      const end = evidenceRequest.expectedContent
+        .slice(0, evidenceRequest.end)
+        .replace(/\r\n?/g, "\n").length;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(start, end);
+      scrollReviewSelection(textarea, start);
+      evidenceTokenRef.current = evidenceRequest.token;
+      setEvidenceHighlight({
+        token: evidenceRequest.token,
+        content,
+        startLine: content.slice(0, evidenceRequest.start).split("\n").length,
+        endLine: content.slice(0, evidenceRequest.end).split("\n").length,
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [evidenceRequest, note.id, switching, content]);
 
   const debouncedTitle = useDebounce(title, 500);
   const debouncedContent = useDebounce(content, 300);
@@ -720,6 +774,19 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
         isMobile={isMobile}
       />
 
+      {evidenceRequest?.token === evidenceHighlight?.token &&
+        evidenceHighlight?.content === content && (
+          <div className="editor-review-location" role="status">
+            <span>
+              审核定位 · 第 {evidenceHighlight.startLine}–{evidenceHighlight.endLine} 行
+            </span>
+            {onReturnReview && (
+              <button type="button" onClick={onReturnReview}>
+                返回审核报告
+              </button>
+            )}
+          </div>
+        )}
       {showSearch && (
         <SearchReplace
           content={content}

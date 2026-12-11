@@ -1,8 +1,11 @@
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ReviewReport } from "./ReviewReport";
+import type { ReviewEvidence, ReviewLocateResult } from "@utils/reviewEvidence";
 import type { ReviewHistoryRecord } from "@utils/reviewHistory";
 import { exportAsPDF, exportMarkdownContent } from "@utils/export";
+import { canEditPythonRetry } from "@utils/reviewPythonRetry";
+import { inspectReviewNode, REVIEW_NODE_LABELS } from "@utils/reviewNodeInspection";
+import { ReviewNodeInspector } from "./ReviewNodeInspector";
 
 const labels = {
   running: "未完成 / 执行中",
@@ -17,6 +20,8 @@ export function ReviewHistoryPanel({
   onDelete,
   onClear,
   onResume,
+  onEditPython,
+  onLocateEvidence,
 }: {
   records: ReviewHistoryRecord[];
   busy: boolean;
@@ -24,6 +29,8 @@ export function ReviewHistoryPanel({
   onDelete: (id: string) => void;
   onClear: () => void;
   onResume?: (record: ReviewHistoryRecord) => void;
+  onEditPython?: (record: ReviewHistoryRecord) => void;
+  onLocateEvidence?: (evidence: ReviewEvidence) => ReviewLocateResult;
 }) {
   const [selectedId, setSelectedId] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -134,6 +141,9 @@ export function ReviewHistoryPanel({
                 {selected.note.title} · {labels[selected.status]}
               </h3>
               {selected.parentId && <p>本次继续自记录：{selected.parentId}</p>}
+              {selected.codeEdited && (
+                <p>本次修改了 Python 脚本，沿用上游审核检查点；原记录保留。</p>
+              )}
               <p>
                 检查点：
                 {selected.checkpoint?.finalReport
@@ -149,6 +159,21 @@ export function ReviewHistoryPanel({
                   重试 / 继续此任务
                 </button>
               )}
+              {onEditPython && canEditPythonRetry(selected) && (
+                <button type="button" disabled={busy} onClick={() => onEditPython(selected)}>
+                  修改代码并继续
+                </button>
+              )}
+              <section aria-label="历史节点输入输出">
+                {REVIEW_NODE_LABELS.map((name, index) => (
+                  <ReviewNodeInspector
+                    key={`${selected.id}-${index}`}
+                    name={name}
+                    data={inspectReviewNode(selected, index)}
+                    sourceLabel={`历史记录 ${selected.id}`}
+                  />
+                ))}
+              </section>
               <p>
                 模型：{selected.model} · {selected.provider} · 二次复核：
                 {selected.recheck ? "开启" : "关闭"}
@@ -186,11 +211,12 @@ export function ReviewHistoryPanel({
                   <pre>{selected.python.code}</pre>
                 </details>
               )}
-              <div className="prose prose-sm max-w-none">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {selected.report || "尚未生成报告"}
-                </ReactMarkdown>
-              </div>
+              <ReviewReport
+                key={selected.id}
+                content={selected.report || "尚未生成报告"}
+                note={selected.note}
+                onLocate={onLocateEvidence}
+              />
               <div className="review-workflow-actions">
                 <button type="button" disabled={exporting} onClick={() => void exportRecord("md")}>
                   下载记录 MD
