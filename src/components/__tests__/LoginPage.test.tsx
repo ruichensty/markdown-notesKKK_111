@@ -4,6 +4,18 @@ vi.mock("@context", () => ({ useTheme: () => ({ theme: "light", toggleTheme: vi.
 import { LoginPage } from "../LoginPage";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("login page demo", () => {
+  it('opens a separate keyboard panel, keeps password preview masked and closes with Escape',()=>{
+    render(<LoginPage onEnter={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button',{name:'使用屏幕键盘'}));
+    const panel=screen.getByRole('complementary',{name:'屏幕键盘面板'});
+    expect(document.getElementById('login-form')).not.toContainElement(panel);
+    fireEvent.click(screen.getByRole('button',{name:'密码',exact:true}));
+    fireEvent.click(screen.getByRole('button',{name:'输入 a',exact:true}));
+    expect(screen.getByLabelText('屏幕键盘当前输入')).toHaveTextContent('•');
+    fireEvent.keyDown(screen.getByLabelText('演示密码'),{key:'Escape'});
+    expect(screen.queryByRole('complementary',{name:'屏幕键盘面板'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'使用屏幕键盘'})).toHaveFocus();
+  });
   it("enters using only the screen keyboard including capitals and symbols", () => {
     const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
     expect(screen.queryByRole("group", { name: "屏幕键盘" })).not.toBeInTheDocument();

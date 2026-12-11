@@ -109,7 +109,15 @@ export const LoginPage = memo(function LoginPage({
     enter(account.trim());
   };
   return (
-    <main className="login-page">
+    <main
+      className="login-page"
+      onKeyDown={event => {
+        if (event.key === "Escape" && keyboardOpen) {
+          setKeyboardOpen(false);
+          keyboardToggleRef.current?.focus();
+        }
+      }}
+    >
       <div className="login-topbar">
         <a href="#login-form" className="login-brand">
           <span>MN</span>Markdown Notes
@@ -134,43 +142,8 @@ export const LoginPage = memo(function LoginPage({
           <p className="login-intro-copy">
             从一行 Markdown 开始，把记录、分析与审核，整理成自己的工作节奏。
           </p>
-          <div className="login-workspace-preview" aria-hidden="true">
-            <div className="login-preview-header">
-              <span>我的工作区</span>
-              <span>LOCAL FIRST</span>
-            </div>
-            <div className="login-preview-tabs">
-              <span>笔记</span>
-              <span>AI 对话</span>
-              <span>审核工作流</span>
-            </div>
-            <div className="login-preview-body">
-              <span className="login-preview-marker">#</span>
-              <div>
-                <strong>把零散的想法，写成下一步</strong>
-                <p>记录灵感，保留推敲的过程。</p>
-                <div className="login-preview-line" />
-                <div className="login-preview-line login-preview-line--short" />
-                <p className="login-preview-task">✓ 整理笔记 · ✓ 核对规则 · ○ 生成报告</p>
-              </div>
-            </div>
-          </div>
-          <ul className="login-features">
-            <li>
-              <strong>专注书写</strong>
-              <span>Markdown 编辑与实时预览</span>
-            </li>
-            <li>
-              <strong>连接思考</strong>
-              <span>选区分析与 AI 对话</span>
-            </li>
-            <li>
-              <strong>有据可查</strong>
-              <span>规则确认、审核与历史追溯</span>
-            </li>
-          </ul>
         </section>
-        <section className="login-card" aria-labelledby="login-title">
+        <section className="login-card scrollbar-thin" aria-labelledby="login-title">
           <span className="login-demo-badge">界面演示 · 未接入账号服务</span>
           <h2 id="login-title">欢迎回来</h2>
           <p className="login-card-copy">准备好开始今天的记录了吗？</p>
@@ -275,24 +248,8 @@ export const LoginPage = memo(function LoginPage({
             >
               {keyboardOpen ? "收起屏幕键盘" : "使用屏幕键盘"}
             </button>
-            {keyboardOpen && (
-              <LoginKeyboard
-                field={keyboardField}
-                disabled={submitting}
-                onFieldChange={selectKeyboardField}
-                onInput={typeWithKeyboard}
-                onNext={() => {
-                  if (keyboardField === "account") selectKeyboardField("password");
-                  else passwordRef.current?.form?.requestSubmit();
-                }}
-                onClose={() => {
-                  setKeyboardOpen(false);
-                  keyboardToggleRef.current?.focus();
-                }}
-              />
-            )}
             <p id="login-demo-note" className="login-demo-note">
-              请使用测试信息。此页面仅演示交互，不验证账号，不发送或保存密码，也不提供数据隔离。
+              仅作界面演示，不验证身份或发送、保存密码。笔记保存在本浏览器，演示账号共用数据。
             </p>
             <button className="login-submit" type="submit" disabled={submitting}>
               {submitting ? "正在进入…" : "进入工作区"}
@@ -310,16 +267,48 @@ export const LoginPage = memo(function LoginPage({
           <p className="sr-only" role="status" aria-live="polite">
             {submitting ? "正在进入工作区" : ""}
           </p>
-          <div className="login-storage-note">
-            <span aria-hidden="true">◈</span>
-            <p>笔记仍保存在当前浏览器中。演示账号之间使用同一份本地数据，重要内容请定期备份。</p>
-          </div>
         </section>
       </div>
-      <footer className="login-footer">
-        <span>Markdown Notes</span>
-        <span>记录 · 思考 · 形成自己的答案</span>
-      </footer>
+
+      {keyboardOpen && (
+        <aside className="login-keyboard-panel scrollbar-thin" aria-label="屏幕键盘面板">
+          <div className="login-keyboard-panel-header">
+            <div>
+              <strong>{keyboardField === "account" ? "用户名或邮箱" : "演示密码"}</strong>
+              <p aria-label="屏幕键盘当前输入">
+                {keyboardField === "account"
+                  ? account || "点击下方按键输入"
+                  : password
+                    ? "•".repeat(Math.min(password.length, 24))
+                    : "尚未输入"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setKeyboardOpen(false);
+                keyboardToggleRef.current?.focus();
+              }}
+            >
+              关闭屏幕键盘
+            </button>
+          </div>
+          <LoginKeyboard
+            field={keyboardField}
+            disabled={submitting}
+            onFieldChange={selectKeyboardField}
+            onInput={typeWithKeyboard}
+            onNext={() => {
+              if (keyboardField === "account") selectKeyboardField("password");
+              else passwordRef.current?.form?.requestSubmit();
+            }}
+            onClose={() => {
+              setKeyboardOpen(false);
+              keyboardToggleRef.current?.focus();
+            }}
+          />
+        </aside>
+      )}
     </main>
   );
 });
