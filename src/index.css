@@ -2184,6 +2184,44 @@
   display: grid;
   gap: 12px;
 }
+.review-template-picker,
+.review-template-confirm {
+  padding: 12px 24px;
+  border-bottom: 1px solid hsl(var(--border));
+  flex-shrink: 0;
+  min-width: 0;
+  font-size: 12px;
+}
+.review-template-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+  max-width: 800px;
+}
+.review-template-summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.review-template-fields label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.review-template-fields input,
+.review-template-fields select {
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  background: hsl(var(--card));
+}
+.review-template-confirm {
+  background: hsl(var(--primary) / 0.06);
+}
 
 .review-preflight {
   min-width: 0;
@@ -2527,6 +2565,9 @@
 @media (max-width: 800px) {
   .review-workflow {
     overflow-y: auto;
+  }
+  .review-template-fields {
+    grid-template-columns: minmax(0, 1fr);
   }
   .review-resume-panel {
     max-height: none;

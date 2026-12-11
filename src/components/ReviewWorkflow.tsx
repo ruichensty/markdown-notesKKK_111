@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ReviewReport } from "./ReviewReport";
 import type { ReviewEvidence, ReviewLocateResult } from "@utils/reviewEvidence";
 import type { AgentNote } from "@utils/noteAgent";
@@ -12,6 +12,7 @@ import {
 import { exportAsPDF, exportMarkdownContent } from "@utils/export";
 import { ReviewHistoryPanel } from "./ReviewHistoryPanel";
 import { ReviewPreflightPanel } from "./ReviewPreflightPanel";
+import { ReviewTemplatePicker } from "./ReviewTemplatePicker";
 import { checkReviewPreflight } from "@utils/reviewPreflight";
 import { DEFAULT_PYTHON_CODE, type PythonStepConfig } from "@utils/pythonRunner";
 import { PythonWorkflowNode } from "./PythonWorkflowNode";
@@ -34,11 +35,15 @@ import {
   type ReviewHistoryRecord,
 } from "@utils/reviewHistory";
 import {
-  loadReviewConfig,
-  saveReviewConfig,
-  clearReviewConfig,
+  loadReviewTemplates,
+  saveReviewTemplate,
+  selectReviewTemplate,
+  renameReviewTemplate,
+  deleteReviewTemplate,
   restoreReviewRule,
   type ReviewConfigInput,
+  type SavedReviewConfig,
+  type ReviewWorkflowTemplate,
 } from "@utils/reviewWorkflowConfig";
 
 const WORKFLOW_NODES = REVIEW_NODE_LABELS;
@@ -91,6 +96,13 @@ export function ReviewWorkflow({
   const [configMessage, setConfigMessage] = useState("");
   const [configError, setConfigError] = useState(false);
   const [previousRuleName, setPreviousRuleName] = useState("");
+  const [templates, setTemplates] = useState<ReviewWorkflowTemplate[]>([]);
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [templateName, setTemplateName] = useState("新工作流");
+  const [pendingTemplate, setPendingTemplate] = useState<
+    { kind: "switch"; id: string | null } | { kind: "delete"; id: string } | null
+  >(null);
+  const templateOperation = useRef(false);
   const configDirty =
     savedSnapshot &&
     (noteId !== savedSnapshot.noteId ||
@@ -208,12 +220,12 @@ export function ReviewWorkflow({
       setHistoryBusy(false);
     }
   };
-  const invalidatePreview = () => {
+  const invalidatePreview = useCallback(() => {
     previewController.current?.abort();
     setRulePreview(null);
     setRulesConfirmed(false);
     setPreviewError("");
-  };
+  }, []);
   const checklist = checkReviewPreflight({
     python,
     mode: "audit",
@@ -297,29 +309,79 @@ export function ReviewWorkflow({
     }
   };
   const rulesInputRef = useRef<HTMLInputElement | null>(null);
+  const resetExecutionView = useCallback(() => {
+    setComplete(false);
+    setReport("");
+    setError("");
+    setStage(-1);
+    setLastAttemptId("");
+    setActivePreflight(null);
+    setCodeLogs("");
+    setShowHistory(false);
+    setInspectDraft(false);
+    setResumeCandidate(null);
+    setResumeEditing(false);
+    setResumeCode("");
+  }, []);
+  const applySavedTemplate = useCallback(
+    (saved: SavedReviewConfig | null) => {
+      const restored = saved ? restoreReviewRule(saved) : null;
+      invalidatePreview();
+      if (rulesInputRef.current) rulesInputRef.current.value = "";
+      setNoteId(saved?.noteId ?? preferredNoteId);
+      setPrompt(saved?.prompt ?? DEFAULT_REVIEW_PROMPT);
+      setRecheck(saved?.recheck ?? false);
+      setPython(saved?.python ?? { enabled: false, code: DEFAULT_PYTHON_CODE });
+      setRules(restored);
+      setRememberRules(!!restored);
+      setPreviousRuleName(restored ? "" : (saved?.rule?.name ?? ""));
+      setSavedAt(saved?.savedAt ?? null);
+      setSavedSnapshot(
+        saved
+          ? {
+              python: saved.python,
+              noteId: saved.noteId,
+              prompt: saved.prompt,
+              recheck: saved.recheck,
+              rules: restored,
+              rememberRules: !!restored,
+            }
+          : null
+      );
+      resetExecutionView();
+    },
+    [preferredNoteId, invalidatePreview, resetExecutionView]
+  );
+  const unsavedTemplate =
+    !!configDirty ||
+    (templateId !== null &&
+      templateName !== templates.find(item => item.id === templateId)?.name) ||
+    (!templateId &&
+      (prompt !== DEFAULT_REVIEW_PROMPT ||
+        recheck ||
+        python.enabled ||
+        python.code !== DEFAULT_PYTHON_CODE ||
+        !!rules ||
+        rememberRules ||
+        templateName !== "新工作流")) ||
+    (!!resumeCandidate && resumeEditing && resumeCode !== resumeCandidate.python?.code);
+  const applyTemplateRef = useRef(applySavedTemplate);
+  useEffect(() => {
+    applyTemplateRef.current = applySavedTemplate;
+  }, [applySavedTemplate]);
   useEffect(() => {
     let cancelled = false;
-    loadReviewConfig()
-      .then(saved => {
-        if (cancelled || !saved) return;
-        const restored = restoreReviewRule(saved);
-        setNoteId(current => current || saved.noteId);
-        setPrompt(saved.prompt);
-        setRecheck(saved.recheck);
-        setPython(saved.python ?? { enabled: false, code: DEFAULT_PYTHON_CODE });
-        setRules(restored);
-        setRememberRules(!!restored);
-        setPreviousRuleName(restored ? "" : (saved.rule?.name ?? ""));
-        setSavedAt(saved.savedAt);
-        setSavedSnapshot({
-          python: saved.python,
-          noteId: saved.noteId,
-          prompt: saved.prompt,
-          recheck: saved.recheck,
-          rules: restored,
-          rememberRules: !!restored,
-        });
-        setConfigMessage("已恢复本地工作流配置");
+    loadReviewTemplates()
+      .then(collection => {
+        if (cancelled) return;
+        setTemplates(collection.items);
+        setTemplateId(collection.activeId);
+        const active = collection.items.find(item => item.id === collection.activeId);
+        if (active) {
+          setTemplateName(active.name);
+          applyTemplateRef.current(active.config);
+          setConfigMessage("已恢复本地工作流模板");
+        }
       })
       .catch(cause => {
         if (cancelled) return;
@@ -335,15 +397,38 @@ export function ReviewWorkflow({
       cancelled = true;
     };
   }, []);
-  const saveConfiguration = async () => {
-    if (configLocked) return;
+  const saveConfiguration = async (asNew = false) => {
+    if (configLocked || templateOperation.current) return;
+    templateOperation.current = true;
     const snapshot = { noteId, prompt, recheck, rules, rememberRules, python };
     setConfigSaving(true);
     setConfigError(false);
     try {
-      const saved = await saveReviewConfig(snapshot);
+      let name = templateName;
+      const current = templates.find(item => item.id === templateId);
+      if (asNew && current && name.trim() === current.name) {
+        let n = 1;
+        do {
+          name = `${current.name.slice(0, 44)}（副本${n === 1 ? "" : n}）`;
+          n++;
+        } while (
+          templates.some(item => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())
+        );
+      }
+      const collection = await saveReviewTemplate({
+        id: asNew ? undefined : (templateId ?? undefined),
+        name,
+        input: snapshot,
+        expectedUpdatedAt: asNew ? undefined : current?.updatedAt,
+      });
+      const active = collection.items.find(item => item.id === collection.activeId)!;
+      setTemplates(collection.items);
+      setTemplateId(collection.activeId);
+      setTemplateName(active.name);
+      const saved = active.config;
       setSavedSnapshot(snapshot);
       setSavedAt(saved.savedAt);
+      if (asNew || !templateId) resetExecutionView();
       setConfigMessage(
         rememberRules && rules
           ? "配置及规则文件已保存到本地，应用备份也会包含规则文件"
@@ -353,31 +438,69 @@ export function ReviewWorkflow({
       setConfigError(true);
       setConfigMessage(`配置保存失败：${cause instanceof Error ? cause.message : String(cause)}`);
     } finally {
+      templateOperation.current = false;
       setConfigSaving(false);
     }
   };
   const clearConfiguration = async () => {
-    if (configLocked) return;
+    if (configLocked || templateOperation.current) return;
+    if (templateId) setPendingTemplate({ kind: "delete", id: templateId });
+    else if (unsavedTemplate) setPendingTemplate({ kind: "switch", id: null });
+    else applySavedTemplate(null);
+  };
+  const performTemplateChange = async (action: NonNullable<typeof pendingTemplate>) => {
+    if (configLocked || templateOperation.current) return;
+    templateOperation.current = true;
     setConfigSaving(true);
     setConfigError(false);
     try {
-      await clearReviewConfig();
-      setPrompt(DEFAULT_REVIEW_PROMPT);
-      setRecheck(false);
-      setPython({ enabled: false, code: DEFAULT_PYTHON_CODE });
-      setNoteId(preferredNoteId);
-      setRules(null);
-      invalidatePreview();
-      if (rulesInputRef.current) rulesInputRef.current.value = "";
-      setRememberRules(false);
-      setPreviousRuleName("");
-      setSavedSnapshot(null);
-      setSavedAt(null);
-      setConfigMessage("已清除保存的配置和规则文件，当前恢复默认配置");
+      const current = templates.find(item => item.id === templateId);
+      const collection =
+        action.kind === "delete"
+          ? await deleteReviewTemplate(action.id, current?.updatedAt)
+          : await selectReviewTemplate(action.id);
+      setTemplates(collection.items);
+      setTemplateId(collection.activeId);
+      const active = collection.items.find(item => item.id === collection.activeId);
+      setTemplateName(active?.name ?? "新工作流");
+      applySavedTemplate(active?.config ?? null);
+      setPendingTemplate(null);
+      setConfigMessage(
+        action.kind === "delete"
+          ? "模板已删除，审核历史保留"
+          : active
+            ? `已切换到「${active.name}」，请重新预览并确认规则`
+            : "已新建未保存的工作流，其他模板保留"
+      );
     } catch (cause) {
       setConfigError(true);
-      setConfigMessage(`配置清除失败：${cause instanceof Error ? cause.message : String(cause)}`);
+      setConfigMessage(`模板操作失败：${cause instanceof Error ? cause.message : String(cause)}`);
     } finally {
+      templateOperation.current = false;
+      setConfigSaving(false);
+    }
+  };
+  const chooseTemplate = (id: string | null) => {
+    if (configLocked || templateOperation.current) return;
+    if (unsavedTemplate) setPendingTemplate({ kind: "switch", id });
+    else void performTemplateChange({ kind: "switch", id });
+  };
+  const renameTemplate = async () => {
+    if (configLocked || templateOperation.current || !templateId) return;
+    templateOperation.current = true;
+    setConfigSaving(true);
+    setConfigError(false);
+    try {
+      const current = templates.find(item => item.id === templateId);
+      const collection = await renameReviewTemplate(templateId, templateName, current?.updatedAt);
+      setTemplates(collection.items);
+      setTemplateName(collection.items.find(item => item.id === templateId)!.name);
+      setConfigMessage("模板已重命名，未保存的配置修改仍需点击保存配置");
+    } catch (cause) {
+      setConfigError(true);
+      setConfigMessage(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      templateOperation.current = false;
       setConfigSaving(false);
     }
   };
@@ -614,10 +737,18 @@ export function ReviewWorkflow({
           <button type="button" onClick={() => setShowHistory(current => !current)}>
             {showHistory ? "返回当前报告" : `审核历史（${history.length}）`}
           </button>
-          <button type="button" disabled={configLocked} onClick={() => void saveConfiguration()}>
+          <button
+            type="button"
+            disabled={configLocked || !!pendingTemplate}
+            onClick={() => void saveConfiguration()}
+          >
             {configSaving ? "正在保存…" : "保存配置"}
           </button>
-          <button type="button" disabled={configLocked} onClick={() => void clearConfiguration()}>
+          <button
+            type="button"
+            disabled={configLocked || !!pendingTemplate}
+            onClick={() => void clearConfiguration()}
+          >
             清除已保存配置
           </button>
           <button type="button" onClick={onSettings}>
@@ -639,6 +770,50 @@ export function ReviewWorkflow({
           )}
         </div>
       </header>
+      <ReviewTemplatePicker
+        items={templates}
+        activeId={templateId}
+        name={templateName}
+        disabled={configLocked || !!pendingTemplate}
+        onNameChange={setTemplateName}
+        onSelect={id => chooseTemplate(id || null)}
+        onSaveAs={() => void saveConfiguration(true)}
+        onRename={() => void renameTemplate()}
+        onDelete={() => templateId && setPendingTemplate({ kind: "delete", id: templateId })}
+        onNew={() => chooseTemplate(null)}
+      />
+      {pendingTemplate && (
+        <div
+          className="review-template-confirm"
+          role="alertdialog"
+          aria-label={
+            pendingTemplate.kind === "delete" ? "确认删除工作流模板" : "确认切换工作流模板"
+          }
+        >
+          <p>
+            {pendingTemplate.kind === "delete"
+              ? "删除此模板及其中记住的规则文件？当前未保存的修改也会丢弃，其他模板和审核历史保留。"
+              : "当前有未保存的修改，切换会丢弃这些修改并清除规则确认及当前结果展示。若要保留，请先取消并保存配置。"}
+          </p>
+          <div className="review-workflow-actions">
+            <button
+              type="button"
+              disabled={configLocked}
+              onClick={() => void performTemplateChange(pendingTemplate)}
+            >
+              {pendingTemplate.kind === "delete" ? "确认删除模板" : "放弃修改并切换"}
+            </button>
+            <button
+              autoFocus
+              type="button"
+              disabled={configSaving}
+              onClick={() => setPendingTemplate(null)}
+            >
+              取消模板操作
+            </button>
+          </div>
+        </div>
+      )}
       {!resumeCandidate && (
         <ReviewPreflightPanel result={busy && activePreflight ? activePreflight : checklist} />
       )}
@@ -731,7 +906,7 @@ export function ReviewWorkflow({
         <span>
           {!configLoaded
             ? "正在读取本地配置…"
-            : configDirty
+            : unsavedTemplate
               ? "配置有未保存的修改"
               : savedAt
                 ? `已保存 · ${new Date(savedAt).toLocaleString()}`
@@ -953,6 +1128,7 @@ export function ReviewWorkflow({
               )}
               {index === 4 && (
                 <PythonWorkflowNode
+                  key={templateId ?? "draft"}
                   config={python}
                   disabled={configLocked}
                   onChange={setPython}

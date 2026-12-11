@@ -5,6 +5,7 @@ vi.mock("@/storage/libraryStorage", () => ({ idbGetSetting: mocks.get, idbSetSet
 vi.mock("@utils/reviewWorkflow", () => ({ DEFAULT_REVIEW_PROMPT: "按规则逐条检查", runReviewWorkflow: mocks.run, prepareReviewRules: mocks.preview }));
 import { ReviewWorkflow } from "../ReviewWorkflow";
 import type { ReviewHistoryRecord } from "@utils/reviewHistory";
+import type { ReviewTemplateCollection } from "@utils/reviewWorkflowConfig";
 const note = { id: "n1", title: "待审核笔记", content: "完整正文" };
 async function setup(overrides = {}) {
   const view = render(<ReviewWorkflow notes={[note]} getNotes={() => [note]} preferredNoteId="n1" config={{ baseUrl: "https://api.deepseek.com/v1", apiKey: "test", model: "deepseek-flash", ...overrides }} onSettings={vi.fn()} />);
@@ -23,6 +24,52 @@ beforeEach(() => {
   mocks.set.mockImplementation(async (key: string, value: unknown) => { if (key === "review-history-v1") mocks.history = value; else mocks.stored = value; });
 });
 describe("review workflow UI", () => {
+  it('switches named templates only after resolving unsaved changes and resets rule confirmation',async()=>{
+    const view=await setup();
+    fireEvent.change(screen.getByLabelText('模板名称'),{target:{value:'格式审核'}});
+    fireEvent.change(screen.getByLabelText('审核提示词'),{target:{value:'检查格式'}});
+    fireEvent.change(screen.getByLabelText('上传规则文件'),{target:{files:[new File(['规则正文'],'format.md')]}});
+    fireEvent.click(screen.getByLabelText('保存配置时记住此规则文件'));
+    fireEvent.click(screen.getByLabelText('启用 Python 代码节点'));
+    fireEvent.change(screen.getByLabelText('Python 代码'),{target:{value:"output='格式报告'"}});
+    fireEvent.click(screen.getByRole('button',{name:'保存配置'}));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'保存配置'})).toBeEnabled());
+    const a=(mocks.stored as ReviewTemplateCollection).activeId!;
+    await confirmRules();
+    fireEvent.change(screen.getByLabelText('模板名称'),{target:{value:'内容审核'}});
+    fireEvent.change(screen.getByLabelText('审核提示词'),{target:{value:'检查内容'}});
+    fireEvent.change(screen.getByLabelText('Python 代码'),{target:{value:"output='内容报告'"}});
+    fireEvent.click(screen.getByRole('button',{name:'另存为模板'}));
+    await waitFor(()=>expect((mocks.stored as ReviewTemplateCollection).items).toHaveLength(2));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'保存配置'})).toBeEnabled());
+    const b=(mocks.stored as ReviewTemplateCollection).activeId!;
+    fireEvent.change(screen.getByLabelText('审核提示词'),{target:{value:'尚未保存的新内容'}});
+    fireEvent.change(screen.getByLabelText('选择工作流模板'),{target:{value:a}});
+    expect(screen.getByRole('alertdialog',{name:'确认切换工作流模板'})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'取消模板操作'}));
+    expect(screen.getByLabelText('审核提示词')).toHaveValue('尚未保存的新内容');
+    fireEvent.change(screen.getByLabelText('选择工作流模板'),{target:{value:a}});
+    fireEvent.click(screen.getByRole('button',{name:'放弃修改并切换'}));
+    await waitFor(()=>expect(screen.getByLabelText('审核提示词')).toHaveValue('检查格式'));
+    expect(screen.getByLabelText('Python 代码')).toHaveValue("output='格式报告'");
+    expect(screen.queryByLabelText('我已核对规则内容，确认用于审核')).not.toBeInTheDocument();
+    expect(screen.getByText(/format.md ·/)).toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'运行审核'})).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('模板名称'),{target:{value:'格式审核新版'}});
+    fireEvent.click(screen.getByRole('button',{name:'重命名模板'}));
+    await waitFor(()=>expect((mocks.stored as ReviewTemplateCollection).items[0].name).toBe('格式审核新版'));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'删除模板'})).toBeEnabled());
+    fireEvent.click(screen.getByRole('button',{name:'删除模板'}));
+    fireEvent.click(screen.getByRole('button',{name:'确认删除模板'}));
+    await waitFor(()=>expect((mocks.stored as ReviewTemplateCollection).items).toHaveLength(1));
+    await waitFor(()=>expect(screen.getByLabelText('选择工作流模板')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('选择工作流模板'),{target:{value:b}});
+    await waitFor(()=>expect(screen.getByLabelText('审核提示词')).toHaveValue('检查内容'));
+    view.unmount();await setup();
+    expect(screen.getByLabelText('审核提示词')).toHaveValue('检查内容');
+    expect(screen.getByLabelText('模板名称')).toHaveValue('内容审核');
+    expect(mocks.run).not.toHaveBeenCalled();
+  },20000);
   it('edits failed Python code after remount and preserves original snapshots without AI credentials',async()=>{
     mocks.run.mockImplementationOnce(async options=>{options.onStage(4);await options.onCheckpoint({initialReport:'完整初审',codeInputReport:'保存的复核报告'});throw new Error('旧脚本异常');});
     const view=await setup();
@@ -173,7 +220,9 @@ describe("review workflow UI", () => {
     await waitFor(() => expect(mocks.stored).not.toBeNull());
     await waitFor(() => expect(screen.getByRole("button", { name: "清除已保存配置" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "清除已保存配置" }));
-    await waitFor(() => expect(mocks.stored).toBeNull());
+    expect(mocks.stored).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "确认删除模板" }));
+    await waitFor(() => expect(mocks.stored).toMatchObject({version:2,activeId:null,items:[]}));
     await waitFor(() => expect(screen.getByLabelText("审核提示词")).toHaveValue("按规则逐条检查"));
   });
   it("reports storage errors without claiming a successful save", async () => {

@@ -102,10 +102,14 @@ export function restoreReviewRule(config: SavedReviewConfig): File | null {
 
 export async function loadReviewConfig(): Promise<SavedReviewConfig | null> {
   const value = await idbGetSetting<unknown>(REVIEW_CONFIG_KEY);
+  if (isTemplateCollection(value)) {
+    const collection = validateReviewTemplates(value);
+    return collection.items.find(item => item.id === collection.activeId)?.config ?? null;
+  }
   return value == null ? null : validateReviewConfig(value);
 }
 
-export async function saveReviewConfig(input: ReviewConfigInput): Promise<SavedReviewConfig> {
+export async function buildReviewConfig(input: ReviewConfigInput): Promise<SavedReviewConfig> {
   const { rules } = input;
   let rule: SavedRule | null = null;
   if (rules) {
@@ -129,7 +133,7 @@ export async function saveReviewConfig(input: ReviewConfigInput): Promise<SavedR
     }
   }
   const config: SavedReviewConfig = {
-    ...(input.python ? { python: { ...input.python } } : {}),
+    ...(input.python ? { python: { enabled: input.python.enabled, code: input.python.code } } : {}),
     version: 1,
     noteId: input.noteId,
     prompt: input.prompt,
@@ -138,10 +142,215 @@ export async function saveReviewConfig(input: ReviewConfigInput): Promise<SavedR
     rule,
   };
   validateReviewConfig(config);
-  await idbSetSetting(REVIEW_CONFIG_KEY, config);
+  return config;
+}
+
+export async function saveReviewConfig(input: ReviewConfigInput): Promise<SavedReviewConfig> {
+  const config = await buildReviewConfig(input);
+  await templateLock(async () => {
+    const stored = await idbGetSetting<unknown>(REVIEW_CONFIG_KEY);
+    if (!isTemplateCollection(stored)) {
+      await idbSetSetting(REVIEW_CONFIG_KEY, config);
+      return;
+    }
+    const collection = validateReviewTemplates(stored);
+    const active = collection.items.find(item => item.id === collection.activeId);
+    if (!active) throw new Error("请先选择模板或另存为新模板");
+    active.config = config;
+    active.updatedAt = Math.max(Date.now(), active.updatedAt + 1);
+    await writeReviewTemplates(collection);
+  });
   return config;
 }
 
 export async function clearReviewConfig(): Promise<void> {
-  await idbSetSetting(REVIEW_CONFIG_KEY, null);
+  await templateLock(async () => {
+    const stored = await idbGetSetting<unknown>(REVIEW_CONFIG_KEY);
+    if (!isTemplateCollection(stored)) {
+      await idbSetSetting(REVIEW_CONFIG_KEY, null);
+      return;
+    }
+    const collection = validateReviewTemplates(stored);
+    collection.items = collection.items.filter(item => item.id !== collection.activeId);
+    collection.activeId = null;
+    await writeReviewTemplates(collection);
+  });
+}
+
+export interface ReviewWorkflowTemplate {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  config: SavedReviewConfig;
+}
+export interface ReviewTemplateCollection {
+  version: 2;
+  activeId: string | null;
+  items: ReviewWorkflowTemplate[];
+}
+const TEMPLATE_LIMIT = 20;
+const MAX_TEMPLATE_CHARS = 40 * 1024 * 1024;
+const isTemplateCollection = (value: unknown): boolean =>
+  !!value && typeof value === "object" && "version" in value && value.version === 2;
+const normalizedName = (name: string) => name.trim().toLocaleLowerCase();
+
+export function validateReviewTemplates(value: unknown): ReviewTemplateCollection {
+  if (!value || typeof value !== "object") throw new Error("工作流模板数据无效");
+  const collection = value as ReviewTemplateCollection;
+  if (
+    collection.version !== 2 ||
+    !Array.isArray(collection.items) ||
+    collection.items.length > TEMPLATE_LIMIT ||
+    (collection.activeId !== null && !validString(collection.activeId, 128))
+  )
+    throw new Error("工作流模板版本、数量或选择无效");
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const item of collection.items) {
+    if (
+      !item ||
+      !validString(item.id, 128) ||
+      !item.id ||
+      ids.has(item.id) ||
+      !validString(item.name, 60) ||
+      !item.name.trim() ||
+      item.name !== item.name.trim() ||
+      names.has(normalizedName(item.name)) ||
+      !Number.isSafeInteger(item.createdAt) ||
+      item.createdAt < 0 ||
+      !Number.isSafeInteger(item.updatedAt) ||
+      item.updatedAt < item.createdAt
+    )
+      throw new Error("模板名称、标识或时间无效");
+    validateReviewConfig(item.config);
+    ids.add(item.id);
+    names.add(normalizedName(item.name));
+  }
+  if (collection.activeId !== null && !ids.has(collection.activeId))
+    throw new Error("选中的工作流模板不存在");
+  if (JSON.stringify(collection).length > MAX_TEMPLATE_CHARS)
+    throw new Error("模板总容量超过上限，请减少记住的规则文件");
+  return collection;
+}
+
+export async function loadReviewTemplates(): Promise<ReviewTemplateCollection> {
+  const value = await idbGetSetting<unknown>(REVIEW_CONFIG_KEY);
+  if (value == null) return { version: 2, activeId: null, items: [] };
+  if (isTemplateCollection(value)) return structuredClone(validateReviewTemplates(value));
+  const config = validateReviewConfig(value);
+  return {
+    version: 2,
+    activeId: "legacy-default",
+    items: [
+      {
+        id: "legacy-default",
+        name: "默认工作流",
+        createdAt: config.savedAt,
+        updatedAt: config.savedAt,
+        config,
+      },
+    ],
+  };
+}
+
+let templateQueue: Promise<unknown> = Promise.resolve();
+function templateLock<T>(operation: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> =>
+    typeof navigator !== "undefined" && navigator.locks
+      ? await navigator.locks.request(REVIEW_CONFIG_KEY, operation)
+      : await operation();
+  const result = templateQueue.then(run, run);
+  templateQueue = result.catch(() => undefined);
+  return result;
+}
+async function writeReviewTemplates(collection: ReviewTemplateCollection) {
+  validateReviewTemplates(collection);
+  await idbSetSetting(REVIEW_CONFIG_KEY, collection);
+}
+function checkTemplateName(collection: ReviewTemplateCollection, name: string, exceptId?: string) {
+  const clean = name.trim();
+  if (!clean || clean.length > 60) throw new Error("模板名称须为 1–60 个字符");
+  if (
+    collection.items.some(
+      item => item.id !== exceptId && normalizedName(item.name) === normalizedName(clean)
+    )
+  )
+    throw new Error("已有同名模板，请更换名称");
+  return clean;
+}
+function requireTemplate(collection: ReviewTemplateCollection, id: string, expected?: number) {
+  const item = collection.items.find(item => item.id === id);
+  if (!item) throw new Error("模板已不存在，请刷新页面重新选择");
+  if (expected !== undefined && item.updatedAt !== expected)
+    throw new Error("模板已在其他窗口更新，请刷新后重试，当前编辑内容未覆盖原模板");
+  return item;
+}
+
+export async function saveReviewTemplate(options: {
+  id?: string;
+  name: string;
+  input: ReviewConfigInput;
+  expectedUpdatedAt?: number;
+}): Promise<ReviewTemplateCollection> {
+  const config = await buildReviewConfig(options.input);
+  return templateLock(async () => {
+    const collection = await loadReviewTemplates();
+    const existing = options.id
+      ? requireTemplate(collection, options.id, options.expectedUpdatedAt)
+      : undefined;
+    const name = checkTemplateName(collection, options.name, options.id);
+    if (existing) {
+      existing.name = name;
+      existing.config = config;
+      existing.updatedAt = Math.max(Date.now(), existing.updatedAt + 1);
+    } else {
+      if (collection.items.length >= TEMPLATE_LIMIT)
+        throw new Error("最多保存 20 个工作流模板，请先删除不需要的模板");
+      const now = Date.now();
+      const id =
+        globalThis.crypto?.randomUUID?.() ?? `${now}-${Math.random().toString(36).slice(2)}`;
+      collection.items.push({ id, name, createdAt: now, updatedAt: now, config });
+      collection.activeId = id;
+    }
+    if (existing) collection.activeId = existing.id;
+    await writeReviewTemplates(collection);
+    return collection;
+  });
+}
+export async function selectReviewTemplate(id: string | null): Promise<ReviewTemplateCollection> {
+  return templateLock(async () => {
+    const collection = await loadReviewTemplates();
+    if (id !== null) requireTemplate(collection, id);
+    collection.activeId = id;
+    await writeReviewTemplates(collection);
+    return collection;
+  });
+}
+export async function renameReviewTemplate(
+  id: string,
+  name: string,
+  expectedUpdatedAt?: number
+): Promise<ReviewTemplateCollection> {
+  return templateLock(async () => {
+    const collection = await loadReviewTemplates();
+    const item = requireTemplate(collection, id, expectedUpdatedAt);
+    item.name = checkTemplateName(collection, name, id);
+    item.updatedAt = Math.max(Date.now(), item.updatedAt + 1);
+    await writeReviewTemplates(collection);
+    return collection;
+  });
+}
+export async function deleteReviewTemplate(
+  id: string,
+  expectedUpdatedAt?: number
+): Promise<ReviewTemplateCollection> {
+  return templateLock(async () => {
+    const collection = await loadReviewTemplates();
+    requireTemplate(collection, id, expectedUpdatedAt);
+    collection.items = collection.items.filter(item => item.id !== id);
+    if (collection.activeId === id) collection.activeId = null;
+    await writeReviewTemplates(collection);
+    return collection;
+  });
 }
