@@ -1,0 +1,146 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("@context", () => ({ useTheme: () => ({ theme: "light", toggleTheme: vi.fn() }) }));
+import { LoginPage } from "../LoginPage";
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+describe("login page demo", () => {
+  it("enters using only the screen keyboard including capitals and symbols", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    expect(screen.queryByRole("group", { name: "屏幕键盘" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "使用屏幕键盘" }));
+    fireEvent.click(screen.getByRole("button", { name: "输入 a", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "符号", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "输入 @", exact: true }));
+    expect(screen.getByLabelText("用户名或邮箱")).toHaveValue("a@");
+    fireEvent.click(screen.getByRole("button", { name: "下一项" }));
+    expect(screen.getByLabelText("演示密码")).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "字母 / 数字" }));
+    fireEvent.click(screen.getByRole("button", { name: "大写", exact: true }));
+    for (const key of "A12345") fireEvent.click(screen.getByRole("button", { name: `输入 ${key}`, exact: true }));
+    expect(screen.getByLabelText("演示密码")).toHaveValue("A12345");
+    expect(screen.getByLabelText("演示密码")).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByRole("button", { name: "确认进入" }));
+    expect(onEnter).toHaveBeenCalledWith("a@");
+    expect(onEnter).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("演示密码")).toHaveValue("");
+  });
+  it("inserts at the cursor, replaces a selection and deletes without stale values", () => {
+    render(<LoginPage onEnter={vi.fn()} />);
+    const account = screen.getByLabelText<HTMLInputElement>("用户名或邮箱");
+    fireEvent.change(account, { target: { value: "demo" } });
+    fireEvent.click(screen.getByRole("button", { name: "使用屏幕键盘" }));
+    account.setSelectionRange(1, 3);
+    fireEvent.click(screen.getByRole("button", { name: "输入 a", exact: true }));
+    expect(account).toHaveValue("dao");
+    expect(account.selectionStart).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "退格", exact: true }));
+    expect(account).toHaveValue("do");
+    fireEvent.click(screen.getByRole("button", { name: "空格", exact: true }));
+    expect(account).toHaveValue("d o");
+    fireEvent.click(screen.getByRole("button", { name: "清空", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "退格", exact: true }));
+    expect(account).toHaveValue("");
+    expect(account.selectionStart).toBe(0);
+  });
+  it("deletes a complete pasted emoji and observes the username length limit", () => {
+    render(<LoginPage onEnter={vi.fn()} />);
+    const account = screen.getByLabelText<HTMLInputElement>("用户名或邮箱");
+    fireEvent.change(account, { target: { value: "A👩🏽‍💻" } });
+    fireEvent.click(screen.getByRole("button", { name: "使用屏幕键盘" }));
+    account.setSelectionRange(account.value.length, account.value.length);
+    fireEvent.click(screen.getByRole("button", { name: "退格", exact: true }));
+    expect(account).toHaveValue("A");
+    fireEvent.change(account, { target: { value: "x".repeat(100) } });
+    account.setSelectionRange(100, 100);
+    fireEvent.click(screen.getByRole("button", { name: "输入 a", exact: true }));
+    expect(account.value).toHaveLength(100);
+    expect(screen.getByText("账号最多输入 100 个字符")).toBeInTheDocument();
+  });
+  it("tracks the focused input and restores focus when the keyboard closes", () => {
+    render(<LoginPage onEnter={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "使用屏幕键盘" }));
+    const password = screen.getByLabelText("演示密码");
+    fireEvent.focus(password);
+    fireEvent.click(screen.getByRole("button", { name: "输入 a", exact: true }));
+    expect(password).toHaveValue("a");
+    expect(screen.getByLabelText("用户名或邮箱")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "收起", exact: true }));
+    expect(screen.queryByRole("group", { name: "屏幕键盘" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "使用屏幕键盘" })).toHaveFocus();
+  });
+  it("keeps error descriptions mounted and clears them when the user edits", () => {
+    render(<LoginPage onEnter={vi.fn()} />);
+    const account = screen.getByLabelText("用户名或邮箱");
+    const description = document.getElementById("demo-account-error");
+    expect(description).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole("button", { name: "进入工作区" }));
+    expect(document.getElementById("demo-account-error")).toBe(description);
+    expect(account).toHaveAttribute("aria-invalid", "true");
+    fireEvent.change(account, { target: { value: "测试账号" } });
+    expect(description).toBeEmptyDOMElement();
+    expect(account).toHaveAttribute("aria-invalid", "false");
+  });
+  it("moves from account to password on Enter and does not interrupt IME composition", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    const account = screen.getByLabelText("用户名或邮箱");
+    account.focus();
+    fireEvent.keyDown(account, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(account).toHaveFocus();
+    fireEvent.keyDown(account, { key: "Enter" });
+    expect(screen.getByLabelText("演示密码")).toHaveFocus();
+    expect(onEnter).not.toHaveBeenCalled();
+  });
+  it("blocks a composing Enter on the password field", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    const allowed = fireEvent.keyDown(screen.getByLabelText("演示密码"), { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(allowed).toBe(false);
+    expect(onEnter).not.toHaveBeenCalled();
+  });
+  it("focuses an invalid password and prevents duplicate entry", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    fireEvent.change(screen.getByLabelText("用户名或邮箱"), { target: { value: "用户" } });
+    fireEvent.click(screen.getByRole("button", { name: "进入工作区" }));
+    expect(screen.getByLabelText("演示密码")).toHaveFocus();
+    fireEvent.change(screen.getByLabelText("演示密码"), { target: { value: "123456" } });
+    const form = document.getElementById("login-form")!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(onEnter).toHaveBeenCalledOnce();
+    expect(form).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "正在进入…" })).toBeDisabled();
+  });
+  it("shows validation and keeps the user on the page when fields are empty", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    fireEvent.click(screen.getByRole("button", { name: "进入工作区" }));
+    expect(screen.getByText("请输入测试用户名或邮箱")).toBeInTheDocument();
+    expect(screen.getByLabelText("用户名或邮箱")).toHaveFocus();
+    expect(onEnter).not.toHaveBeenCalled();
+  });
+  it("toggles password visibility without submitting", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    fireEvent.click(screen.getByRole("button", { name: "显示演示密码" }));
+    expect(screen.getByLabelText("演示密码")).toHaveAttribute("type", "text");
+    fireEvent.click(screen.getByRole("button", { name: "隐藏演示密码" }));
+    expect(screen.getByLabelText("演示密码")).toHaveAttribute("type", "password");
+    expect(onEnter).not.toHaveBeenCalled();
+  });
+  it("enters the workspace without persisting or sending credentials", () => {
+    const fetchMock = vi.fn(); vi.stubGlobal("fetch", fetchMock);
+    const save = vi.spyOn(Storage.prototype, "setItem");
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    fireEvent.change(screen.getByLabelText("用户名或邮箱"), { target: { value: "  demo-user  " } });
+    fireEvent.change(screen.getByLabelText("演示密码"), { target: { value: "demo-password-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "进入工作区" }));
+    expect(onEnter).toHaveBeenCalledWith("demo-user");
+    expect(onEnter).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("演示密码")).toHaveValue("");
+  });
+  it("supports entering directly without pretending to authenticate", () => {
+    const onEnter = vi.fn(); render(<LoginPage onEnter={onEnter} />);
+    expect(screen.getByText("界面演示 · 未接入账号服务")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "跳过演示，直接体验" }));
+    expect(onEnter).toHaveBeenCalledWith("访客");
+  });
+});

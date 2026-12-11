@@ -19,7 +19,7 @@ describe("AI request routing", () => {
     vi.stubGlobal("fetch", fetchMock);
     const signal = new AbortController().signal;
     await expect(fetchAiModels({ baseUrl: AI_PROVIDER_PRESETS[0].baseUrl, apiKey: " test-key ", signal })).resolves.toEqual(["model-a", "model-b"]);
-    expect(fetchMock).toHaveBeenCalledWith("/api/ai/zhipu/models", { method: "GET", headers: { Authorization: "Bearer test-key" }, signal });
+    expect(fetchMock).toHaveBeenCalledWith("/api/ai/zhipu/models", { method: "GET", headers: { Authorization: "Bearer test-key" }, signal: expect.any(AbortSignal) });
   });
 
   it.each([401, 403, 429, 500])("classifies model list failures with status %i", async status => {
@@ -90,7 +90,7 @@ describe("AI request routing", () => {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer test-key" },
       body: JSON.stringify({ model: "test-model", messages, stream: true }),
-      signal,
+      signal: expect.any(AbortSignal),
     });
     expect(onDelta).toHaveBeenCalledWith("解析结果");
   });

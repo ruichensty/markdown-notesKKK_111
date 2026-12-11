@@ -138,9 +138,11 @@ export function ReviewHistoryPanel({
                 检查点：
                 {selected.checkpoint?.finalReport
                   ? "最终报告已保存"
-                  : selected.checkpoint?.initialReport
-                    ? "完整初审已保存"
-                    : "已确认的笔记与规则快照"}
+                  : selected.checkpoint?.codeInputReport
+                    ? "Python 输入已保存，可直接重试代码节点"
+                    : selected.checkpoint?.initialReport
+                      ? "完整初审已保存"
+                      : "已确认的笔记与规则快照"}
               </p>
               {onResume && selected.status !== "completed" && (
                 <button type="button" disabled={busy} onClick={() => onResume(selected)}>
@@ -150,6 +152,7 @@ export function ReviewHistoryPanel({
               <p>
                 模型：{selected.model} · {selected.provider} · 二次复核：
                 {selected.recheck ? "开启" : "关闭"}
+                {selected.python?.enabled ? " · Python 代码处理已启用" : ""}
               </p>
               <p>
                 规则：{selected.rule.name} · 提取方式：{selected.rule.method} · 规则指纹：
@@ -177,6 +180,12 @@ export function ReviewHistoryPanel({
                 <summary>审核提示词</summary>
                 <pre>{selected.prompt}</pre>
               </details>
+              {selected.python?.enabled && (
+                <details>
+                  <summary>审核时的 Python 代码</summary>
+                  <pre>{selected.python.code}</pre>
+                </details>
+              )}
               <div className="prose prose-sm max-w-none">
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>
                   {selected.report || "尚未生成报告"}

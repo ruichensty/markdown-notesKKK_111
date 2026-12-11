@@ -2,10 +2,12 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
 import { AI_PROVIDER_PRESETS } from "./src/utils/aiClient";
+import { pythonRuntimePlugin } from "./vite-plugins/pythonRuntimePlugin";
 
 export default defineConfig({
   plugins: [
     react(),
+    pythonRuntimePlugin(),
     {
       name: "local-desktop-identity",
       configureServer(server) {
@@ -37,6 +39,9 @@ export default defineConfig({
     port: 3000,
     strictPort: true,
     open: false,
+    watch: {
+      ignored: ["**/.temp/**", "**/.cache/**", "**/src-tauri/target/**"],
+    },
     proxy: Object.fromEntries(
       AI_PROVIDER_PRESETS.filter(provider => provider.baseUrl).flatMap(provider => {
         const prefix = `/api/ai/${provider.id}`;
@@ -46,7 +51,7 @@ export default defineConfig({
             {
               target: provider.baseUrl,
               changeOrigin: true,
-              proxyTimeout: 180000,
+              proxyTimeout: 300000,
               rewrite: (url: string) => url.slice(prefix.length),
             },
           ],
@@ -57,7 +62,7 @@ export default defineConfig({
             {
               target: "https://api.deepseek.com",
               changeOrigin: true,
-              proxyTimeout: 180000,
+              proxyTimeout: 300000,
               rewrite: (url: string) => url.slice(prefix.length),
             },
           ]);

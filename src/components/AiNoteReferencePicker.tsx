@@ -39,6 +39,7 @@ export const AiNoteReferencePicker = memo(function AiNoteReferencePicker({
         <select
           className="settings-ai-select"
           aria-label="选择要分析的笔记"
+          title={selected?.title || "选择要分析的笔记"}
           value={value?.noteId ?? ""}
           onChange={event => {
             const note = notes.find(note => note.id === event.target.value);

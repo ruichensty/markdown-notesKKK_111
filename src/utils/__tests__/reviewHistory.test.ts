@@ -9,6 +9,15 @@ beforeEach(() => {
   mock.set.mockImplementation(async (_key: string, value: unknown) => { mock.value = JSON.parse(JSON.stringify(value)); });
 });
 describe("review history", () => {
+  it("preserves a Python script snapshot and code input for retries", async () => {
+    const python={enabled:true,code:"output=inputs['report']"};
+    const record=await startReviewHistory({...input(),python});
+    await saveReviewCheckpoint(record.id,{initialReport:"完整初审",codeInputReport:"完整复核"});
+    await finishReviewHistory(record.id,{status:"failed",report:"完整复核",error:"Python failure",stage:4});
+    const saved=(await listReviewHistory())[0];
+    expect(saved.python).toEqual(python);expect(saved.checkpoint?.codeInputReport).toBe("完整复核");
+    expect(()=>validateReviewHistory([{...saved,python:{enabled:true,code:" "}}])).toThrow("Python");
+  });
   it("retains checkpoints and creates linked retry attempts without modifying the source", async () => {
     const first = await startReviewHistory(input());
     await saveReviewCheckpoint(first.id, { initialReport: "完整初审" });

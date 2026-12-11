@@ -1,11 +1,13 @@
 import { idbGetSetting, idbSetSetting } from "@/storage/libraryStorage";
 import type { AgentNote } from "./noteAgent";
 import type { ReviewCheckpoint } from "./reviewWorkflow";
+import { validPythonStep, type PythonStepConfig } from "./pythonRunner";
 
 export const REVIEW_HISTORY_KEY = "review-history-v1";
 export const REVIEW_HISTORY_LIMIT = 30;
 const MAX_CHARS = 3000000;
 export interface ReviewHistoryRecord {
+  python?: PythonStepConfig;
   version: 1;
   id: string;
   startedAt: number;
@@ -25,6 +27,7 @@ export interface ReviewHistoryRecord {
   rootRunId?: string;
 }
 type StartInput = {
+  python?: PythonStepConfig;
   note: AgentNote;
   rule: { name: string; text: string; method: string };
   prompt: string;
@@ -49,6 +52,8 @@ export function validateReviewHistory(value: unknown): ReviewHistoryRecord[] {
     throw new Error("审核历史格式或数量无效");
   const ids = new Set<string>();
   for (const item of value as ReviewHistoryRecord[]) {
+    if (item.python !== undefined && !validPythonStep(item.python))
+      throw new Error("历史 Python 节点配置无效");
     if (
       !item ||
       item.version !== 1 ||
@@ -86,7 +91,7 @@ export function validateReviewHistory(value: unknown): ReviewHistoryRecord[] {
       !checkedString(item.error, 10000) ||
       !Number.isInteger(item.stage) ||
       item.stage < -1 ||
-      item.stage > 4
+      item.stage > 5
     )
       throw new Error("审核历史内容超出范围或无效");
     ids.add(item.id);
@@ -96,6 +101,14 @@ export function validateReviewHistory(value: unknown): ReviewHistoryRecord[] {
       throw new Error("任务关联无效");
     if (item.checkpoint !== undefined) {
       const point = item.checkpoint;
+      if (
+        point &&
+        point.codeInputReport !== undefined &&
+        (!checkedString(point.codeInputReport, 1000000) ||
+          !point.codeInputReport.trim() ||
+          !point.initialReport)
+      )
+        throw new Error("Python 输入检查点无效");
       if (
         !point ||
         typeof point !== "object" ||
@@ -156,6 +169,7 @@ export async function startReviewHistory(input: StartInput): Promise<ReviewHisto
   return locked(async () => {
     const startedAt = Date.now();
     const record: ReviewHistoryRecord = {
+      ...(input.python ? { python: { ...input.python } } : {}),
       version: 1,
       id:
         globalThis.crypto?.randomUUID?.() ?? `${startedAt}-${Math.random().toString(36).slice(2)}`,

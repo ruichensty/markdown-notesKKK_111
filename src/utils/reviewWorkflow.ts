@@ -6,6 +6,8 @@ import {
   type StreamAiOptions,
 } from "./aiClient";
 import type { AgentNote } from "./noteAgent";
+import { fetchAiWithTimeout } from "./aiTransport";
+import { runPythonStep, validPythonStep, type PythonStepConfig } from "./pythonRunner";
 
 export const DEFAULT_REVIEW_PROMPT =
   "依据规则逐项审核文档，返回中文 Markdown 报告：审核对象和规则文件、总体结论、逐条检查表（规则依据、通过/未通过/无法判断、不适用、文档原文证据和行号、修改建议）、问题严重程度、人工确认事项。不能编造规则或证据，区分明确违规和优化建议。未发现问题不代表绝对合规。";
@@ -18,6 +20,7 @@ export interface ReviewRulePreview {
 }
 
 export interface ReviewCheckpoint {
+  codeInputReport?: string;
   initialReport?: string;
   finalReport?: string;
 }
@@ -83,14 +86,15 @@ export async function prepareReviewRules(options: {
         form.append("file_type", ext!.toUpperCase());
       }
       form.append("file", rules);
-      const response = await fetch(
+      const response = await fetchAiWithTimeout(
         buildAiApiUrl(config.baseUrl, provider.id === "deepseek" ? "files" : "files/parser/sync"),
         {
           method: "POST",
           headers: { Authorization: `Bearer ${config.apiKey}` },
           body: form,
           signal,
-        }
+        },
+        { responseMs: 180000 }
       );
       await ensureAiResponseOk(response);
       const result = (await response.json()) as {
@@ -155,6 +159,8 @@ export async function prepareReviewRules(options: {
 }
 
 export async function runReviewWorkflow(options: {
+  python?: PythonStepConfig;
+  onCodeLog?: (text: string) => void;
   note: AgentNote;
   rules: File;
   confirmedRules?: ReviewRulePreview;
@@ -168,6 +174,8 @@ export async function runReviewWorkflow(options: {
   onDelta: (text: string) => void;
 }): Promise<string> {
   const { note, rules, prompt, config, signal, onStage, onDelta } = options;
+  if (options.python !== undefined && !validPythonStep(options.python))
+    throw new Error("Python 节点代码不能为空且不超过 20000 字符");
   const confirmed = options.confirmedRules;
   if (
     !confirmed ||
@@ -202,7 +210,7 @@ export async function runReviewWorkflow(options: {
   ];
   let checkpoint = { ...options.checkpoint };
   if (checkpoint.finalReport?.trim()) {
-    onStage(4);
+    onStage(options.python?.enabled ? 5 : 4);
     return checkpoint.finalReport;
   }
   let report = checkpoint.initialReport ?? "";
@@ -222,9 +230,10 @@ export async function runReviewWorkflow(options: {
       throw new Error("初审未完整结束，不能作为有效检查点，请重试当前节点");
   }
   if (!report.trim()) throw new Error("模型未返回审核报告，请检查所选模型");
-  checkpoint = { initialReport: report };
+  checkpoint = { ...checkpoint, initialReport: report };
   await options.onCheckpoint?.(checkpoint);
-  if (options.recheck) {
+  if (checkpoint.codeInputReport?.trim()) report = checkpoint.codeInputReport;
+  if (options.recheck && !checkpoint.codeInputReport?.trim()) {
     signal.throwIfAborted();
     onStage(3);
     let finishReason = "";
@@ -248,7 +257,20 @@ export async function runReviewWorkflow(options: {
     if (finishReason !== "stop") throw new Error("复核未完整结束，请重试复核节点");
     if (!report.trim()) throw new Error("二次复核未返回报告");
   }
+  if (options.python?.enabled) {
+    signal.throwIfAborted();
+    checkpoint = { ...checkpoint, codeInputReport: report };
+    await options.onCheckpoint?.(checkpoint);
+    onStage(4);
+    report = await runPythonStep({
+      code: options.python.code,
+      input: { note: { title: note.title, content: note.content }, rules: confirmed.text, report },
+      signal,
+      onLog: options.onCodeLog,
+    });
+    signal.throwIfAborted();
+  }
   await options.onCheckpoint?.({ ...checkpoint, finalReport: report });
-  onStage(4);
+  onStage(options.python?.enabled ? 5 : 4);
   return report;
 }

@@ -9,7 +9,7 @@ describe("review workflow", () => {
   it("does not save responses without confirmed completion as checkpoints", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('data: {"choices":[{"delta":{"content":"部分输出"}}]}\n\n')));
     const onCheckpoint = vi.fn(async () => {});
-    await expect(runReviewWorkflow({ ...options(), onCheckpoint })).rejects.toThrow("完整结束");
+    await expect(runReviewWorkflow({ ...options(), onCheckpoint })).rejects.toMatchObject({ kind: "incomplete" });
     expect(onCheckpoint).not.toHaveBeenCalled();
   });
   it("resumes a failed recheck using a completed initial report without rerunning initial audit", async () => {

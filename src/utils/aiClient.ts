@@ -1,4 +1,8 @@
 import type { AiChatMessage, AiNoteContext, AiProviderId } from "@types";
+import { AiClientError, classifyError } from "./aiErrors";
+import { fetchAiWithTimeout, type AiTimeouts } from "./aiTransport";
+import { readAiStream } from "./aiStream";
+export { AiClientError, classifyError } from "./aiErrors";
 
 export interface AiProviderPreset {
   id: AiProviderId;
@@ -50,15 +54,6 @@ export function getPreset(id: AiProviderId): AiProviderPreset {
   return AI_PROVIDER_PRESETS.find(p => p.id === id) ?? AI_PROVIDER_PRESETS[0];
 }
 
-export class AiClientError extends Error {
-  kind: "noKey" | "auth" | "cors" | "network" | "rateLimit" | "server" | "abort" | "unknown";
-
-  constructor(kind: AiClientError["kind"], message: string) {
-    super(message);
-    this.kind = kind;
-  }
-}
-
 export interface StreamAiOptions {
   baseUrl: string;
   apiKey: string;
@@ -68,6 +63,7 @@ export interface StreamAiOptions {
     content: string | ({ type: "text"; text: string } | { type: "file"; file_id: string })[];
   }[];
   signal: AbortSignal;
+  timeouts?: AiTimeouts;
   onDelta: (text: string) => void;
   onFinishReason?: (reason: string) => void;
 }
@@ -101,12 +97,17 @@ export async function fetchAiModels(options: {
   if (!baseUrl.trim() || !apiKey.trim())
     throw new AiClientError("noKey", "请先填写 API 地址和 API Key");
   try {
-    const response = await fetch(buildAiApiUrl(baseUrl, "models"), {
-      method: "GET",
-      headers: { Authorization: `Bearer ${apiKey.trim()}` },
-      signal,
-    });
+    const response = await fetchAiWithTimeout(
+      buildAiApiUrl(baseUrl, "models"),
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${apiKey.trim()}` },
+        signal,
+      },
+      { totalMs: 20000, responseMs: 20000 }
+    );
     if (response.status === 404 || response.status === 405 || response.status === 501) {
+      await response.body?.cancel();
       throw new AiClientError(
         "server",
         "此地址暂不支持获取模型列表，可继续使用已配置模型，或检查 API 地址"
@@ -135,20 +136,6 @@ export async function fetchAiModels(options: {
   }
 }
 
-export function classifyError(error: unknown): AiClientError {
-  if (error instanceof AiClientError) return error;
-  if (error instanceof DOMException && error.name === "AbortError") {
-    return new AiClientError("abort", "已停止生成");
-  }
-  if (error instanceof TypeError) {
-    return new AiClientError(
-      "cors",
-      "网络请求失败：可能是跨域（CORS）限制或断网。若服务商不支持浏览器直连，请改用支持 CORS 的服务商或自定义中转地址。"
-    );
-  }
-  return new AiClientError("unknown", error instanceof Error ? error.message : String(error));
-}
-
 export async function requestAiResponse(
   options: Omit<StreamAiOptions, "onDelta">,
   extra: Record<string, unknown>
@@ -164,19 +151,23 @@ export async function requestAiResponse(
 
   let response: Response;
   try {
-    response = await fetch(buildAiCompletionUrl(baseUrl), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+    response = await fetchAiWithTimeout(
+      buildAiCompletionUrl(baseUrl),
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          ...extra,
+        }),
+        signal,
       },
-      body: JSON.stringify({
-        model,
-        messages,
-        ...extra,
-      }),
-      signal,
-    });
+      { responseMs: extra.stream === false ? 120000 : 60000, ...options.timeouts }
+    );
   } catch (error) {
     throw classifyError(error);
   }
@@ -208,54 +199,12 @@ export async function ensureAiResponseOk(response: Response): Promise<void> {
 }
 
 export async function streamAiCompletion(options: StreamAiOptions): Promise<string> {
-  const { onDelta } = options;
   const response = await requestAiResponse(options, { stream: true });
-  const body = response.body;
-  if (!body) {
-    throw new AiClientError("unknown", "响应没有内容流");
-  }
-
-  const reader = body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-  let full = "";
-
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-        const payload = trimmed.slice(5).trim();
-        if (!payload || payload === "[DONE]") continue;
-
-        try {
-          const json = JSON.parse(payload) as {
-            choices?: { delta?: { content?: string }; finish_reason?: string }[];
-          };
-          const delta = json.choices?.[0]?.delta?.content;
-          const finishReason = json.choices?.[0]?.finish_reason;
-          if (finishReason) options.onFinishReason?.(finishReason);
-          if (delta) {
-            full += delta;
-            onDelta(delta);
-          }
-        } catch {
-          /* skip malformed frame */
-        }
-      }
-    }
+    return await readAiStream(response, options.onDelta, options.onFinishReason);
   } catch (error) {
     throw classifyError(error);
   }
-
-  return full;
 }
 
 export function buildContextMessages(

@@ -1,4 +1,5 @@
 import { idbGetSetting, idbSetSetting } from "@/storage/libraryStorage";
+import { validPythonStep, type PythonStepConfig } from "./pythonRunner";
 
 export const REVIEW_CONFIG_KEY = "review-workflow-config-v1";
 const MAX_FILE = 20 * 1024 * 1024;
@@ -13,6 +14,7 @@ interface SavedRule {
   chunks?: string[];
 }
 export interface SavedReviewConfig {
+  python?: PythonStepConfig;
   version: 1;
   noteId: string;
   prompt: string;
@@ -21,6 +23,7 @@ export interface SavedReviewConfig {
   rule: SavedRule | null;
 }
 export interface ReviewConfigInput {
+  python?: PythonStepConfig;
   noteId: string;
   prompt: string;
   recheck: boolean;
@@ -35,6 +38,8 @@ function validString(value: unknown, max: number): value is string {
 export function validateReviewConfig(value: unknown): SavedReviewConfig {
   if (!value || typeof value !== "object") throw new Error("工作流配置格式无效");
   const config = value as SavedReviewConfig;
+  if (config.python !== undefined && !validPythonStep(config.python))
+    throw new Error("Python 节点配置无效");
   if (
     config.version !== 1 ||
     !validString(config.noteId, 4096) ||
@@ -124,6 +129,7 @@ export async function saveReviewConfig(input: ReviewConfigInput): Promise<SavedR
     }
   }
   const config: SavedReviewConfig = {
+    ...(input.python ? { python: { ...input.python } } : {}),
     version: 1,
     noteId: input.noteId,
     prompt: input.prompt,

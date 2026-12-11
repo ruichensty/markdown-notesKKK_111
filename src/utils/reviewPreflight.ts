@@ -2,6 +2,7 @@ import { AI_PROVIDER_PRESETS } from "./aiClient";
 import type { AiChatConfig } from "@hooks/useAiChat";
 import type { AgentNote } from "./noteAgent";
 import type { ReviewCheckpoint, ReviewRulePreview } from "./reviewWorkflow";
+import { validPythonStep, type PythonStepConfig } from "./pythonRunner";
 
 export interface ReviewCheckItem {
   id: string;
@@ -10,6 +11,7 @@ export interface ReviewCheckItem {
   detail: string;
 }
 export interface ReviewPreflightInput {
+  python?: PythonStepConfig;
   mode: "preview" | "audit" | "resume";
   note?: AgentNote;
   rules: File | null;
@@ -154,7 +156,7 @@ export function checkReviewPreflight(input: ReviewPreflightInput) {
       );
   }
   const reviewCalls =
-    input.mode === "preview" || input.checkpoint?.finalReport
+    input.mode === "preview" || input.checkpoint?.finalReport || input.checkpoint?.codeInputReport
       ? 0
       : input.checkpoint?.initialReport
         ? input.recheck
@@ -188,5 +190,18 @@ export function checkReviewPreflight(input: ReviewPreflightInput) {
       detail: "启用二次复核将增加 1 次审核模型调用。",
     });
   const blockers = items.filter(item => item.state === "block");
+  if (input.mode !== "preview" && input.python?.enabled) {
+    const valid = validPythonStep(input.python);
+    const item: ReviewCheckItem = {
+      id: "python",
+      label: "Python 代码节点",
+      state: valid ? "warn" : "block",
+      detail: valid
+        ? "浏览器内执行；运行时随项目提供，首次需加载资源，执行限时 10 秒。继续任务使用历史代码快照。"
+        : "请填写不超过 20000 字符的 Python 代码",
+    };
+    items.push(item);
+    if (!valid) blockers.push(item);
+  }
   return { items, blockers, canRun: blockers.length === 0, reviewCalls, previewCalls, uploads };
 }

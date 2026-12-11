@@ -695,6 +695,7 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
             onChange={handleTitleChange}
             placeholder="Untitled"
             aria-label="笔记标题"
+            title={title || "未命名笔记"}
             className="editor-title-input w-full bg-transparent border-none outline-none focus:ring-0 placeholder:text-muted-foreground/40 text-foreground"
           />
         </div>

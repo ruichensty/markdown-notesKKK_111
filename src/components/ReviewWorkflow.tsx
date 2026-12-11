@@ -13,6 +13,8 @@ import { exportAsPDF, exportMarkdownContent } from "@utils/export";
 import { ReviewHistoryPanel } from "./ReviewHistoryPanel";
 import { ReviewPreflightPanel } from "./ReviewPreflightPanel";
 import { checkReviewPreflight } from "@utils/reviewPreflight";
+import { DEFAULT_PYTHON_CODE, type PythonStepConfig } from "@utils/pythonRunner";
+import { PythonWorkflowNode } from "./PythonWorkflowNode";
 import {
   listReviewHistory,
   startReviewHistory,
@@ -30,6 +32,8 @@ import {
   restoreReviewRule,
   type ReviewConfigInput,
 } from "@utils/reviewWorkflowConfig";
+
+const WORKFLOW_NODES = ["选择笔记", "输入规则", "AI 审核", "二次复核", "Python 代码", "输出报告"];
 
 export function ReviewWorkflow({
   notes,
@@ -63,6 +67,12 @@ export function ReviewWorkflow({
     rulePreview.text.length <= 40000;
   const [prompt, setPrompt] = useState(DEFAULT_REVIEW_PROMPT);
   const [recheck, setRecheck] = useState(false);
+  const [python, setPython] = useState<PythonStepConfig>({
+    enabled: false,
+    code: DEFAULT_PYTHON_CODE,
+  });
+  const [codeTesting, setCodeTesting] = useState(false);
+  const [codeLogs, setCodeLogs] = useState("");
   const [rememberRules, setRememberRules] = useState(false);
   const [configLoaded, setConfigLoaded] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
@@ -77,7 +87,9 @@ export function ReviewWorkflow({
       prompt !== savedSnapshot.prompt ||
       recheck !== savedSnapshot.recheck ||
       rules !== savedSnapshot.rules ||
-      rememberRules !== savedSnapshot.rememberRules);
+      rememberRules !== savedSnapshot.rememberRules ||
+      python.enabled !== (savedSnapshot.python?.enabled ?? false) ||
+      python.code !== (savedSnapshot.python?.code ?? DEFAULT_PYTHON_CODE));
   const [stage, setStage] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<ReviewHistoryRecord[]>([]);
@@ -92,7 +104,13 @@ export function ReviewWorkflow({
     typeof checkReviewPreflight
   > | null>(null);
   const configLocked =
-    busy || previewBusy || configSaving || !configLoaded || !historyLoaded || historyBusy;
+    busy ||
+    previewBusy ||
+    codeTesting ||
+    configSaving ||
+    !configLoaded ||
+    !historyLoaded ||
+    historyBusy;
   const [report, setReport] = useState("");
   const [complete, setComplete] = useState(false);
   const [error, setError] = useState("");
@@ -146,6 +164,7 @@ export function ReviewWorkflow({
     setPreviewError("");
   };
   const checklist = checkReviewPreflight({
+    python,
     mode: "audit",
     note: notes.find(note => note.id === noteId),
     rules,
@@ -181,6 +200,7 @@ export function ReviewWorkflow({
           confirmed: true,
           prompt: resumeCandidate.prompt,
           recheck: resumeCandidate.recheck,
+          python: resumeCandidate.python,
           config,
           checkpoint: resumeCandidate.checkpoint,
           source: resumeCandidate,
@@ -235,11 +255,13 @@ export function ReviewWorkflow({
         setNoteId(current => current || saved.noteId);
         setPrompt(saved.prompt);
         setRecheck(saved.recheck);
+        setPython(saved.python ?? { enabled: false, code: DEFAULT_PYTHON_CODE });
         setRules(restored);
         setRememberRules(!!restored);
         setPreviousRuleName(restored ? "" : (saved.rule?.name ?? ""));
         setSavedAt(saved.savedAt);
         setSavedSnapshot({
+          python: saved.python,
           noteId: saved.noteId,
           prompt: saved.prompt,
           recheck: saved.recheck,
@@ -264,7 +286,7 @@ export function ReviewWorkflow({
   }, []);
   const saveConfiguration = async () => {
     if (configLocked) return;
-    const snapshot = { noteId, prompt, recheck, rules, rememberRules };
+    const snapshot = { noteId, prompt, recheck, rules, rememberRules, python };
     setConfigSaving(true);
     setConfigError(false);
     try {
@@ -291,6 +313,7 @@ export function ReviewWorkflow({
       await clearReviewConfig();
       setPrompt(DEFAULT_REVIEW_PROMPT);
       setRecheck(false);
+      setPython({ enabled: false, code: DEFAULT_PYTHON_CODE });
       setNoteId(preferredNoteId);
       setRules(null);
       invalidatePreview();
@@ -334,12 +357,14 @@ export function ReviewWorkflow({
         : rulePreview;
     const runPrompt = resumeRecord?.prompt ?? prompt;
     const runRecheck = resumeRecord?.recheck ?? recheck;
+    const runPython = resumeRecord ? resumeRecord.python : { ...python };
     if (!note || !runRules || !runPreview) {
       setComplete(false);
       setError("请先选择待审核笔记和规则文件");
       return;
     }
     const executionCheck = checkReviewPreflight({
+      python: runPython,
       mode: resumeRecord ? "resume" : "audit",
       note,
       rules: runRules,
@@ -379,6 +404,8 @@ export function ReviewWorkflow({
     setShowHistory(false);
     setError("");
     setStage(-1);
+    setCodeLogs("");
+    if (resumeRecord) setPython(runPython ?? { enabled: false, code: DEFAULT_PYTHON_CODE });
     setReportTitle(`${note.title || "未命名笔记"}-审核报告`);
     let historyRecord: ReviewHistoryRecord | null = null;
     let partialReport = resumeRecord?.checkpoint?.initialReport ?? "";
@@ -410,6 +437,7 @@ export function ReviewWorkflow({
     );
     try {
       historyRecord = await startReviewHistory({
+        python: runPython,
         note: { id: note.id, title: note.title, content: note.content },
         rule: { name: runRules.name, text: runPreview.text, method: runPreview.method },
         prompt: runPrompt,
@@ -426,6 +454,8 @@ export function ReviewWorkflow({
       const attemptId = historyRecord.id;
       await withReviewExecutionLock(historyRecord.rootRunId ?? attemptId, async () => {
         const result = await runReviewWorkflow({
+          python: runPython,
+          onCodeLog: text => setCodeLogs(current => (current + text + "\n").slice(0, 20000)),
           note: { ...note },
           rules: runRules,
           confirmedRules: runPreview,
@@ -464,7 +494,11 @@ export function ReviewWorkflow({
         ? message.split(config.apiKey).join("[凭据已隐藏]")
         : message;
       setError(safeMessage);
-      await archive(task.signal.aborted ? "stopped" : "failed", partialReport, safeMessage);
+      await archive(
+        task.signal.aborted && task.signal.reason?.name !== "TimeoutError" ? "stopped" : "failed",
+        partialReport,
+        safeMessage
+      );
     } finally {
       window.clearTimeout(timeout);
       controller.current = null;
@@ -497,7 +531,7 @@ export function ReviewWorkflow({
       <header className="review-workflow-header">
         <div>
           <h2>文档审核工作流</h2>
-          <p>笔记 + 规则 → AI 审核 → 审核报告</p>
+          <p>笔记 + 规则 → AI 审核{python.enabled ? " → Python 处理" : ""} → 审核报告</p>
         </div>
         <div className="review-workflow-actions">
           <button type="button" onClick={() => setShowHistory(current => !current)}>
@@ -538,12 +572,15 @@ export function ReviewWorkflow({
           )}
           <p>
             继续「{resumeCandidate.note.title}
-            」：将使用该历史记录的笔记、确认规则及提示词快照，不带入当前编辑内容。起点：
+            」：将使用该历史记录的笔记、确认规则、提示词及 Python
+            脚本快照，不带入当前编辑内容。起点：
             {resumeCandidate.checkpoint?.finalReport
               ? "保存已完成结果"
-              : resumeCandidate.checkpoint?.initialReport && resumeCandidate.recheck
-                ? "二次复核"
-                : "AI 审核（重新执行该节点）"}
+              : resumeCandidate.checkpoint?.codeInputReport && resumeCandidate.python?.enabled
+                ? "Python 代码节点（使用历史脚本）"
+                : resumeCandidate.checkpoint?.initialReport && resumeCandidate.recheck
+                  ? "二次复核"
+                  : "AI 审核（重新执行该节点）"}
             。需要重新执行的 AI 请求可能再次计费。
           </p>
           <div className="review-workflow-actions">
@@ -587,16 +624,16 @@ export function ReviewWorkflow({
       </div>
       <div className="review-workflow-body">
         <div className="review-workflow-nodes" aria-label="审核工作流节点">
-          {["选择笔记", "输入规则", "AI 审核", "二次复核", "输出报告"].map((label, index) => (
+          {WORKFLOW_NODES.map((label, index) => (
             <section
               key={label}
               className="review-node"
               data-state={
-                index === 3 && !recheck
+                (index === 3 && !recheck) || (index === 4 && !python.enabled)
                   ? "skipped"
-                  : complete || index < stage
+                  : complete || (index === 5 && !python.enabled ? 4 : index) < stage
                     ? "done"
-                    : index === stage
+                    : (index === 5 && !python.enabled ? 4 : index) === stage
                       ? error
                         ? "error"
                         : busy
@@ -609,11 +646,11 @@ export function ReviewWorkflow({
                 <span>{index + 1}</span>
                 <h3>{label}</h3>
                 <small>
-                  {index === 3 && !recheck
+                  {(index === 3 && !recheck) || (index === 4 && !python.enabled)
                     ? "未启用"
-                    : complete || index < stage
+                    : complete || (index === 5 && !python.enabled ? 4 : index) < stage
                       ? "完成"
-                      : index === stage
+                      : (index === 5 && !python.enabled ? 4 : index) === stage
                         ? error
                           ? "中断"
                           : busy
@@ -628,6 +665,7 @@ export function ReviewWorkflow({
                   <select
                     disabled={configLocked}
                     value={noteId}
+                    title={notes.find(note => note.id === noteId)?.title || "选择待审核笔记"}
                     onChange={event => setNoteId(event.target.value)}
                   >
                     <option value="">从文件树或此处选择笔记</option>
@@ -797,6 +835,22 @@ export function ReviewWorkflow({
                 </label>
               )}
               {index === 4 && (
+                <PythonWorkflowNode
+                  config={python}
+                  disabled={configLocked}
+                  onChange={setPython}
+                  onTestingChange={setCodeTesting}
+                  runLogs={codeLogs}
+                  getInput={() => {
+                    const note = getNotes().find(note => note.id === noteId);
+                    return {
+                      note: { title: note?.title ?? "", content: note?.content ?? "" },
+                      rules: rulePreview?.text ?? "",
+                    };
+                  }}
+                />
+              )}
+              {index === 5 && (
                 <p>生成只读报告，支持 Markdown 下载和 PDF 打印保存，不修改原笔记。</p>
               )}
             </section>

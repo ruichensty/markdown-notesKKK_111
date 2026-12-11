@@ -63,6 +63,7 @@ import { useBackupReminder } from "@hooks/useBackupReminder";
 import { applyAccent } from "./constants/accents";
 import { BUILT_IN_QUICK_PROMPTS } from "./constants/aiPrompts";
 import { ReviewWorkflow } from "@components/ReviewWorkflow";
+import { LoginPage } from "@components/LoginPage";
 
 const Preview = lazy(() => import("./components/Preview"));
 const ParticleBackground = lazy(() => import("./components/ParticleBackground"));
@@ -85,12 +86,17 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <ContextMenuProvider>
-            <AppContent />
+            <DemoLoginWorkspace />
           </ContextMenuProvider>
         </ToastProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );
+}
+
+function DemoLoginWorkspace() {
+  const [entered, setEntered] = useState(false);
+  return entered ? <AppContent /> : <LoginPage onEnter={() => setEntered(true)} />;
 }
 
 function LoadingScreen() {

@@ -7,6 +7,13 @@ const input = () => ({ noteId: "n1", prompt: "审核标题", recheck: true, rule
 const readText = (file: File) => new Promise<string>(resolve => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.readAsText(file); });
 beforeEach(() => { storage.get.mockReset(); storage.set.mockReset(); storage.set.mockResolvedValue(undefined); });
 describe("review workflow configuration", () => {
+  it("persists Python source and rejects invalid enabled scripts", async () => {
+    const python = {enabled: true, code: "output = inputs['report']"};
+    const saved = await saveReviewConfig({...input(), python});
+    expect(validateReviewConfig(JSON.parse(JSON.stringify(saved))).python).toEqual(python);
+    expect(() => validateReviewConfig({...saved, python:{enabled:true,code:" "}})).toThrow("Python");
+    expect(validateReviewConfig({...saved, python:undefined}).python).toBeUndefined();
+  });
   it("stores metadata only by default, without rule bytes or credentials", async () => {
     const saved = await saveReviewConfig({ ...input(), apiKey: "should-not-store" } as ReturnType<typeof input>);
     expect(saved.rule?.chunks).toBeUndefined();

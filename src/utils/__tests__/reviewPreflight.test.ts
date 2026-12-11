@@ -6,6 +6,13 @@ function input(): ReviewPreflightInput {
   return { mode: "audit", note: { id: "n1", title: "笔记", content: "正文" }, rules, preview: { file: rules, text: "确认文本", method: "local" }, confirmed: true, prompt: "审核", recheck: false, config, historyReady: true };
 }
 describe("review preflight", () => {
+  it("checks Python code and accounts for saved input when resuming", () => {
+    expect(checkReviewPreflight({...input(), python:{enabled:true,code:" "}}).canRun).toBe(false);
+    const result = checkReviewPreflight({...input(), recheck:true, python:{enabled:true,code:"output='x'"}, checkpoint:{initialReport:"初审",codeInputReport:"复核"}});
+    expect(result.canRun).toBe(true);
+    expect(result.reviewCalls).toBe(0);
+    expect(result.items.find(item=>item.id==='python')?.state).toBe('warn');
+  });
   it("passes a valid text audit without exposing credentials or making a request", () => {
     const result = checkReviewPreflight(input());
     expect(result.canRun).toBe(true);

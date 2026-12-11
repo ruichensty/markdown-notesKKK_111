@@ -611,6 +611,7 @@ export function AiChatPanel(props: AiChatPanelProps) {
               value={activeChatId ?? ""}
               onChange={e => handleSelectChat(e.target.value)}
               aria-label="切换会话"
+              title={activeChat?.title || "新会话"}
               disabled={streaming && agent?.enabled}
             >
               {activeChatId === null && (
