@@ -64,6 +64,7 @@ import { applyAccent } from "./constants/accents";
 import { BUILT_IN_QUICK_PROMPTS } from "./constants/aiPrompts";
 import { ReviewWorkflow } from "@components/ReviewWorkflow";
 import { LoginPage } from "@components/LoginPage";
+import { shouldShowDemoLogin } from "@utils/loginPreferences";
 import {
   resolveReviewEvidence,
   type ReviewEvidence,
@@ -101,8 +102,17 @@ export default function App() {
 }
 
 function DemoLoginWorkspace() {
+  const { showToast } = useToast();
+  const [showLogin] = useState(shouldShowDemoLogin);
   const [entered, setEntered] = useState(false);
-  return entered ? <AppContent /> : <LoginPage onEnter={() => setEntered(true)} />;
+  return showLogin && !entered ? (
+    <LoginPage
+      onEnter={() => setEntered(true)}
+      onPreferenceError={message => showToast(message, "warning")}
+    />
+  ) : (
+    <AppContent fromLogin={entered} />
+  );
 }
 
 function LoadingScreen() {
@@ -126,7 +136,7 @@ function LoadingScreen() {
   );
 }
 
-function AppContent() {
+function AppContent({ fromLogin }: { fromLogin: boolean }) {
   const { showToast } = useToast();
   const { handleStorageError } = useErrorHandler();
   const {
@@ -1349,7 +1359,10 @@ function AppContent() {
           </button>
         </div>
       )}
-      <div className="app-shell h-screen w-screen flex bg-background text-foreground relative overflow-hidden">
+      <div
+        className="app-shell h-screen w-screen flex bg-background text-foreground relative overflow-hidden"
+        data-from-login={fromLogin}
+      >
         {!settings.focusMode && !settings.typewriterMode && settings.particleEffects && (
           <Suspense fallback={null}>
             <ParticleBackground isMobile={isMobile} />

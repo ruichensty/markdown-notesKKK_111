@@ -1,14 +1,19 @@
 import { memo, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useTheme } from "@context";
 import { LoginKeyboard, type LoginKeyboardAction } from "./LoginKeyboard";
+import { getRememberedUsername, rememberUsername } from "@utils/loginPreferences";
 
 export const LoginPage = memo(function LoginPage({
   onEnter,
+  onPreferenceError,
 }: {
   onEnter: (account: string) => void;
+  onPreferenceError?: (message: string) => void;
 }) {
   const { theme, toggleTheme } = useTheme();
-  const [account, setAccount] = useState("");
+  const [account, setAccount] = useState(getRememberedUsername);
+  const [remember, setRemember] = useState(!!account);
+  const [preferenceError, setPreferenceError] = useState("");
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
   const [errors, setErrors] = useState<{ account?: string; password?: string }>({});
@@ -20,6 +25,21 @@ export const LoginPage = memo(function LoginPage({
   const passwordRef = useRef<HTMLInputElement>(null);
   const enteredRef = useRef(false);
   const keyboardToggleRef = useRef<HTMLButtonElement>(null);
+  const restoreToggleFocus = useRef(false);
+  const closeKeyboard = () => {
+    restoreToggleFocus.current = true;
+    setKeyboardOpen(false);
+  };
+  useLayoutEffect(() => {
+    if (keyboardOpen) {
+      (keyboardField === "account" ? accountRef : passwordRef).current?.focus({
+        preventScroll: true,
+      });
+    } else if (restoreToggleFocus.current) {
+      restoreToggleFocus.current = false;
+      keyboardToggleRef.current?.focus({ preventScroll: true });
+    }
+  }, [keyboardOpen, keyboardField]);
   useLayoutEffect(() => {
     const caret = pendingCaret.current;
     if (!caret) return;
@@ -106,15 +126,19 @@ export const LoginPage = memo(function LoginPage({
       passwordRef.current?.focus();
       return;
     }
+    if (remember && !rememberUsername(account)) {
+      onPreferenceError?.("浏览器未能记住用户名，下次可能需要重新输入。");
+    }
     enter(account.trim());
   };
   return (
     <main
       className="login-page"
+      data-keyboard-open={keyboardOpen}
+      data-keyboard-field={keyboardField}
       onKeyDown={event => {
         if (event.key === "Escape" && keyboardOpen) {
-          setKeyboardOpen(false);
-          keyboardToggleRef.current?.focus();
+          closeKeyboard();
         }
       }}
     >
@@ -128,7 +152,7 @@ export const LoginPage = memo(function LoginPage({
           onClick={toggleTheme}
           aria-label="切换登录页主题"
         >
-          {theme === "light" ? "深色外观" : "浅色外观"}
+          {theme === "light" ? "深色外观" : theme === "dark" ? "黑色彩虹" : "浅色外观"}
         </button>
       </div>
       <div className="login-layout">
@@ -209,7 +233,7 @@ export const LoginPage = memo(function LoginPage({
                 onFocus={() => setKeyboardField("password")}
                 enterKeyHint="go"
                 value={password}
-                placeholder="至少 6 位，仅用于界面演示"
+                placeholder="至少 6 位演示密码"
                 aria-invalid={!!errors.password}
                 aria-describedby="demo-password-error login-demo-note"
                 disabled={submitting}
@@ -237,19 +261,56 @@ export const LoginPage = memo(function LoginPage({
             >
               {errors.password}
             </p>
-            <button
-              ref={keyboardToggleRef}
-              type="button"
-              className="login-keyboard-toggle"
-              aria-expanded={keyboardOpen}
-              aria-controls={keyboardOpen ? "login-keyboard" : undefined}
-              disabled={submitting}
-              onClick={() => setKeyboardOpen(value => !value)}
-            >
-              {keyboardOpen ? "收起屏幕键盘" : "使用屏幕键盘"}
-            </button>
+            <div className="login-options">
+              <label className="login-remember">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  disabled={submitting}
+                  onChange={event => {
+                    const checked = event.target.checked;
+                    if (!checked && !rememberUsername("")) {
+                      setPreferenceError("浏览器无法清除已保存的用户名。");
+                      return;
+                    }
+                    setPreferenceError("");
+                    setRemember(checked);
+                  }}
+                />
+                记住用户名
+              </label>
+              <button
+                ref={keyboardToggleRef}
+                type="button"
+                className="login-keyboard-toggle"
+                aria-expanded={keyboardOpen}
+                aria-controls={keyboardOpen ? "login-keyboard" : undefined}
+                disabled={submitting}
+                onClick={() => (keyboardOpen ? closeKeyboard() : setKeyboardOpen(true))}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="5" width="20" height="14" rx="3" />
+                  <path d="M6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15h8" />
+                </svg>
+                {keyboardOpen ? "收起屏幕键盘" : "使用屏幕键盘"}
+              </button>
+            </div>
+            {preferenceError && (
+              <p role="alert" className="login-field-error">
+                {preferenceError}
+              </p>
+            )}
             <p id="login-demo-note" className="login-demo-note">
-              仅作界面演示，不验证身份或发送、保存密码。笔记保存在本浏览器，演示账号共用数据。
+              仅供演示，请勿输入真实密码。所有演示账号共用本浏览器的笔记。
             </p>
             <button className="login-submit" type="submit" disabled={submitting}>
               {submitting ? "正在进入…" : "进入工作区"}
@@ -268,33 +329,13 @@ export const LoginPage = memo(function LoginPage({
             {submitting ? "正在进入工作区" : ""}
           </p>
         </section>
-      </div>
-
-      {keyboardOpen && (
-        <aside className="login-keyboard-panel scrollbar-thin" aria-label="屏幕键盘面板">
-          <div className="login-keyboard-panel-header">
-            <div>
-              <strong>{keyboardField === "account" ? "用户名或邮箱" : "演示密码"}</strong>
-              <p aria-label="屏幕键盘当前输入">
-                {keyboardField === "account"
-                  ? account || "点击下方按键输入"
-                  : password
-                    ? "•".repeat(Math.min(password.length, 24))
-                    : "尚未输入"}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setKeyboardOpen(false);
-                keyboardToggleRef.current?.focus();
-              }}
-            >
-              关闭屏幕键盘
-            </button>
-          </div>
+        {keyboardOpen && (
           <LoginKeyboard
             field={keyboardField}
+            preview={
+              keyboardField === "account" ? account : "•".repeat(Math.min(password.length, 24))
+            }
+            error={errors[keyboardField] || preferenceError}
             disabled={submitting}
             onFieldChange={selectKeyboardField}
             onInput={typeWithKeyboard}
@@ -302,13 +343,10 @@ export const LoginPage = memo(function LoginPage({
               if (keyboardField === "account") selectKeyboardField("password");
               else passwordRef.current?.form?.requestSubmit();
             }}
-            onClose={() => {
-              setKeyboardOpen(false);
-              keyboardToggleRef.current?.focus();
-            }}
+            onClose={closeKeyboard}
           />
-        </aside>
-      )}
+        )}
+      </div>
     </main>
   );
 });

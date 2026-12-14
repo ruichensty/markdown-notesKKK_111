@@ -2,8 +2,44 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@context", () => ({ useTheme: () => ({ theme: "light", toggleTheme: vi.fn() }) }));
 import { LoginPage } from "../LoginPage";
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 describe("login page demo", () => {
+  it("remembers only the opted-in, validated username and forgets it on uncheck", () => {
+    const view = render(<LoginPage onEnter={vi.fn()} />);
+    const name = screen.getByLabelText("用户名或邮箱");
+    const remember = screen.getByLabelText("记住用户名");
+    expect(remember).not.toBeChecked();
+    fireEvent.change(name, {target:{value:"  demo-user  "}});
+    fireEvent.click(remember);
+    fireEvent.click(screen.getByRole("button",{name:"进入工作区"}));
+    expect(localStorage.length).toBe(0);
+    fireEvent.change(screen.getByLabelText("演示密码"), {target:{value:"test-pass"}});
+    fireEvent.click(screen.getByRole("button",{name:"进入工作区"}));
+    expect(Object.values(localStorage)).toEqual(["demo-user"]);
+    view.unmount();
+    render(<LoginPage onEnter={vi.fn()} />);
+    expect(screen.getByLabelText("用户名或邮箱")).toHaveValue("demo-user");
+    expect(screen.getByLabelText("演示密码")).toHaveValue("");
+    fireEvent.click(screen.getByLabelText("记住用户名"));
+    expect(localStorage.length).toBe(0);
+  });
+  it("does not persist a guest draft or block entry if remembering fails", () => {
+    const first = render(<LoginPage onEnter={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("用户名或邮箱"), {target:{value:"guest-draft"}});
+    fireEvent.click(screen.getByLabelText("记住用户名"));
+    fireEvent.click(screen.getByRole("button",{name:"跳过演示，直接体验"}));
+    expect(localStorage.length).toBe(0);
+    first.unmount();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    const warn = vi.fn(), enter = vi.fn();
+    render(<LoginPage onEnter={enter} onPreferenceError={warn} />);
+    fireEvent.change(screen.getByLabelText("用户名或邮箱"), {target:{value:"demo"}});
+    fireEvent.change(screen.getByLabelText("演示密码"), {target:{value:"test-pass"}});
+    fireEvent.click(screen.getByLabelText("记住用户名"));
+    fireEvent.click(screen.getByRole("button",{name:"进入工作区"}));
+    expect(warn).toHaveBeenCalledOnce();
+    expect(enter).toHaveBeenCalledWith("demo");
+  });
   it('opens a separate keyboard panel, keeps password preview masked and closes with Escape',()=>{
     render(<LoginPage onEnter={vi.fn()} />);
     fireEvent.click(screen.getByRole('button',{name:'使用屏幕键盘'}));
@@ -66,7 +102,7 @@ describe("login page demo", () => {
     account.setSelectionRange(100, 100);
     fireEvent.click(screen.getByRole("button", { name: "输入 a", exact: true }));
     expect(account.value).toHaveLength(100);
-    expect(screen.getByText("账号最多输入 100 个字符")).toBeInTheDocument();
+    expect(account).toHaveAccessibleDescription("账号最多输入 100 个字符");
   });
   it("tracks the focused input and restores focus when the keyboard closes", () => {
     render(<LoginPage onEnter={vi.fn()} />);

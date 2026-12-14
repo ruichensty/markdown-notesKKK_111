@@ -24,6 +24,12 @@ import { FONT_FAMILY_PRESETS } from "../constants/fonts";
 import { useDialogA11y } from "@hooks";
 import { AvatarRenderer } from "./avatar/AvatarRenderer";
 import { AiModelPicker } from "./AiModelPicker";
+import {
+  getRememberedUsername,
+  rememberUsername,
+  setShowDemoLogin,
+  shouldShowDemoLogin,
+} from "@utils/loginPreferences";
 import type { AvatarMode, AvatarSkin, BuiltInAiUiStyle } from "@types";
 
 const HOME_LAYOUTS = [
@@ -72,6 +78,58 @@ const AI_UI_STYLES: {
     colors: ["#334155", "#94a3b8"],
   },
 ];
+
+const LoginPreferences = memo(function LoginPreferences() {
+  const [show, setShow] = useState(shouldShowDemoLogin);
+  const [remembered, setRemembered] = useState(() => !!getRememberedUsername());
+  const [error, setError] = useState(false);
+  return (
+    <section className="settings-section" aria-label="启动设置">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <span className="text-xs font-medium">启动时显示演示登录页</span>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            {show ? "关闭后，下次打开将直接进入工作区。" : "下次打开将直接进入工作区。"}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-label="启动时显示演示登录页"
+          aria-checked={show}
+          className={`relative w-10 h-6 shrink-0 rounded-full transition-colors ${show ? "bg-primary" : "bg-muted"}`}
+          onClick={() => {
+            const saved = setShowDemoLogin(!show);
+            setError(!saved);
+            if (saved) setShow(!show);
+          }}
+        >
+          <span
+            className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow-sm transition-transform ${show ? "translate-x-4" : "translate-x-0"}`}
+          />
+        </button>
+      </div>
+      {remembered && (
+        <button
+          type="button"
+          className="mt-2 text-xs text-primary hover:underline"
+          onClick={() => {
+            const saved = rememberUsername("");
+            setError(!saved);
+            if (saved) setRemembered(false);
+          }}
+        >
+          清除已记住的用户名
+        </button>
+      )}
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          浏览器未能保存登录偏好，请检查本地存储权限。
+        </p>
+      )}
+    </section>
+  );
+});
 
 interface SettingsPanelProps {
   isOpen: boolean;
@@ -468,6 +526,7 @@ function SettingsPanelBase({
         </div>
 
         <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 py-5 space-y-7 scrollbar-thin">
+          <LoginPreferences />
           <div className="settings-section">
             <label className="block text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-3">
               主题强调色
