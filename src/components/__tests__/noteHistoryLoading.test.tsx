@@ -9,6 +9,18 @@ describe("history loading", () => {
   const note = { id: "n", title: "笔记", content: "正文", createdAt: 1, updatedAt: 1 };
   const handlers = { onClose: vi.fn(), onRestore: vi.fn(), onDeleteVersion: vi.fn() };
 
+  it("compares against the current draft without restoring the snapshot", async () => {
+    mocks.load.mockResolvedValue([{ id: "v", noteId: "n", title: "旧标题", content: "旧正文", createdAt: 1, source: "auto" }]);
+    render(<NoteHistoryDialog open note={note} {...handlers} />);
+    fireEvent.click(await screen.findByText("对比当前版本"));
+    expect(screen.getByText("− 旧正文")).toBeInTheDocument();
+    expect(screen.getByText("+ 正文")).toBeInTheDocument();
+    expect(screen.getByText(/标题由「旧标题」改为「笔记」/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText("查看历史原文"));
+    expect(screen.getByText("旧正文",{selector:"pre"})).toBeInTheDocument();
+    expect(handlers.onRestore).not.toHaveBeenCalled();
+  });
+
   it("keeps history loaded when the current note content changes", async () => {
     mocks.load.mockResolvedValue([]);
     const { rerender } = render(<NoteHistoryDialog open note={note} {...handlers} />);

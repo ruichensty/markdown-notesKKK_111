@@ -39,7 +39,7 @@ export const EditorToolbar = memo(function EditorToolbar({
 }: EditorToolbarProps) {
   return (
     <div
-      className={`flex items-center gap-0.5 px-2 py-1.5 border-b border-border/50 bg-muted/30 ${isMobile ? "flex-nowrap overflow-x-auto" : "flex-wrap"}`}
+      className={`flex items-center gap-0.5 px-2 py-1.5 border-b border-border/50 bg-muted/30 ${isMobile ? "flex-nowrap overflow-x-auto scrollbar-thin" : "flex-wrap"}`}
     >
       <button onClick={() => onHeading(1)} className="format-btn" title="一级标题">
         <span className="text-[10px] font-bold">H1</span>

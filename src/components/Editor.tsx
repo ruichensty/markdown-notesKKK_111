@@ -404,11 +404,11 @@ const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       let stored = false;
       try {
         await validateDocumentImage(file);
-        if (noteIdRef.current !== targetNoteId) return;
+        if (!textareaRef.current || noteIdRef.current !== targetNoteId) return;
         const arrayBuffer = await file.arrayBuffer();
         await idbSaveFile(attachmentId, targetNoteId, arrayBuffer, file.name, file.type);
         stored = true;
-        if (noteIdRef.current !== targetNoteId) {
+        if (!textareaRef.current || noteIdRef.current !== targetNoteId) {
           await idbDeleteFile(attachmentId);
           return;
         }

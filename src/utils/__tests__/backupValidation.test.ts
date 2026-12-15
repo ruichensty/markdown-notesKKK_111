@@ -20,6 +20,14 @@ function fixture() {
 }
 
 describe("backup import boundaries", () => {
+  it("preserves Markdown settings and rejects invalid shortcut lists", () => {
+    const raw = fixture();
+    const value = { pinnedNoteIds: ["n"], favoriteNoteIds: ["n"], syncMarkdownScroll: false };
+    raw.data.settings = [{key: "settings", value}];
+    expect(validateBackup(raw).data.settings).toEqual(raw.data.settings);
+    raw.data.settings = [{key:"settings",value:{...value, favoriteNoteIds: [null]}}];
+    expect(() => validateBackup(raw)).toThrow(/favoriteNoteIds/);
+  });
   it("normalizes v1 without mutating the input", () => {
     const raw = { ...fixture(), version: 1 };
     const { noteVersions: _omitted, ...data } = raw.data;

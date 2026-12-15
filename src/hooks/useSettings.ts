@@ -8,6 +8,9 @@ import { useDebouncedPersistence } from "./useDebouncedPersistence";
 import { publishCrossTabChange, subscribeCrossTabChange } from "@utils/crossTabSync";
 
 export interface Settings {
+  favoriteNoteIds: string[];
+  pinnedNoteIds: string[];
+  syncMarkdownScroll: boolean;
   fontSize: "sm" | "md" | "lg" | number;
   autoSave: boolean;
   showLineNumbers: boolean;
@@ -53,6 +56,9 @@ export interface Settings {
 }
 
 const DEFAULT_SETTINGS: Settings = {
+  favoriteNoteIds: [],
+  pinnedNoteIds: [],
+  syncMarkdownScroll: true,
   fontSize: "md",
   autoSave: true,
   showLineNumbers: false,
@@ -101,6 +107,12 @@ const SETTINGS_KEY = "settings";
 
 function normalizeSettings(stored?: Partial<Settings>, pending: Partial<Settings> = {}): Settings {
   const next = { ...DEFAULT_SETTINGS, ...stored, ...pending };
+  for (const key of ["favoriteNoteIds", "pinnedNoteIds"] as const) {
+    next[key] = Array.isArray(next[key])
+      ? [...new Set(next[key].filter(id => typeof id === "string"))]
+      : [];
+  }
+  if (typeof next.syncMarkdownScroll !== "boolean") next.syncMarkdownScroll = true;
   if (next.aiCustomUiTheme) {
     try {
       next.aiCustomUiTheme = parseAiUiTheme(next.aiCustomUiTheme);

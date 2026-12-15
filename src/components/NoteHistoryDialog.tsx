@@ -4,6 +4,7 @@ import { idbGetNoteVersions } from "@/storage/libraryStorage";
 import { subscribeCrossTabChange } from "@utils/crossTabSync";
 import { useDialogA11y } from "@hooks";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { compareNoteLines } from "@utils/versionDiff";
 
 interface NoteHistoryDialogProps {
   open: boolean;
@@ -24,6 +25,48 @@ function excerpt(content: string): string {
   return compact.length > 160 ? `${compact.slice(0, 160)}…` : compact || "空内容";
 }
 
+function VersionComparison({ version, note }: { version: NoteVersion; note: Note }) {
+  const diff = useMemo(
+    () => compareNoteLines(version.content, note.content),
+    [version.content, note.content]
+  );
+  return (
+    <div className="version-comparison" aria-label="历史版本与当前笔记的差异">
+      <p>
+        历史版本 → 当前笔记 · 新增 {diff.added} 行 · 删除 {diff.removed} 行
+      </p>
+      {version.title !== note.title && (
+        <p>
+          标题由「{version.title || "未命名笔记"}」改为「{note.title || "未命名笔记"}」
+        </p>
+      )}
+      {diff.coarse && <p>改动范围较大，以下按整段对比。</p>}
+      {!diff.added && !diff.removed ? (
+        <p>正文一致</p>
+      ) : (
+        <div className="version-diff-lines scrollbar-thin">
+          {diff.segments.map(({ kind, lines }, index) => {
+            const prefix = kind === "added" ? "+ " : kind === "removed" ? "− " : "  ";
+            const text = lines.map(line => prefix + line).join("\n");
+            if (kind === "same" && lines.length > 6)
+              return (
+                <details key={index}>
+                  <summary>{lines.length} 行未改动</summary>
+                  <code>{text}</code>
+                </details>
+              );
+            return (
+              <code key={index} data-change={kind}>
+                {text}
+              </code>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function NoteHistoryDialog({
   open,
   note,
@@ -38,6 +81,7 @@ export function NoteHistoryDialog({
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const [comparing, setComparing] = useState(false);
   const restoreLock = useRef(false);
   const close = () => {
     if (!restoreLock.current) onClose();
@@ -55,6 +99,7 @@ export function NoteHistoryDialog({
       setSelectedId(null);
       setConfirmRestore(false);
       setConfirmDelete(false);
+      setComparing(false);
       idbGetNoteVersions(noteId)
         .then(list => {
           if (!active) return;
@@ -193,16 +238,30 @@ export function NoteHistoryDialog({
                     <strong>{selected.title || "Untitled"}</strong>
                   </div>
                   <div>
-                    <span>与当前版本</span>
+                    <span>当前版本相对历史版本</span>
                     <strong>
                       {selected.content === note.content && selected.title === note.title
                         ? "内容一致"
-                        : `${selected.content.length - note.content.length >= 0 ? "+" : ""}${selected.content.length - note.content.length} 字符`}
+                        : `${note.content.length > selected.content.length ? "+" : ""}${note.content.length - selected.content.length} 字符`}
                     </strong>
                   </div>
                 </div>
-                <p className="note-history-excerpt">{excerpt(selected.content)}</p>
-                <pre>{selected.content || "（空内容）"}</pre>
+                <button
+                  type="button"
+                  className="version-toggle"
+                  aria-pressed={comparing}
+                  onClick={() => setComparing(value => !value)}
+                >
+                  {comparing ? "查看历史原文" : "对比当前版本"}
+                </button>
+                {comparing ? (
+                  <VersionComparison key={selected.id} version={selected} note={note} />
+                ) : (
+                  <>
+                    <p className="note-history-excerpt">{excerpt(selected.content)}</p>
+                    <pre>{selected.content || "（空内容）"}</pre>
+                  </>
+                )}
                 <div className="note-history-actions">
                   <button
                     type="button"

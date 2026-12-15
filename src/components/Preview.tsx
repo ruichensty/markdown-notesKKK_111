@@ -1,4 +1,16 @@
-import { useMemo, memo, lazy, Suspense, createContext, useContext, useDeferredValue } from "react";
+import {
+  useMemo,
+  memo,
+  lazy,
+  Suspense,
+  createContext,
+  useContext,
+  useDeferredValue,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import { syncMarkdownPanes } from "@utils/markdownScroll";
+import { noteLinkIndex, NOTE_LINK_PREFIX, remarkNoteLinks } from "@utils/noteLinks";
 import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -160,13 +172,41 @@ function ImgComponent({
 
 const MemoizedImg = memo(ImgComponent);
 
+const readingPositions = new Map<string, number>();
+
 interface PreviewProps {
   note: Note;
   showLineNumbers?: boolean;
+  notes?: Note[];
+  onOpenNote?: (id: string) => void;
+  syncScroll?: boolean;
 }
 
-function Preview({ note, showLineNumbers = false }: PreviewProps) {
+function Preview({ note, showLineNumbers = false, notes, onOpenNote, syncScroll }: PreviewProps) {
   const { theme } = useTheme();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const preview = scrollRef.current;
+    if (!preview) return;
+    preview.scrollTop = readingPositions.get(note.id) ?? 0;
+    return () => {
+      readingPositions.delete(note.id);
+      readingPositions.set(note.id, preview.scrollTop);
+      if (readingPositions.size > 100)
+        readingPositions.delete(readingPositions.keys().next().value!);
+    };
+  }, [note.id]);
+  useLayoutEffect(() => {
+    const preview = scrollRef.current;
+    const editor = preview
+      ?.closest(".notes-panes--split")
+      ?.querySelector<HTMLTextAreaElement>(".editor-textarea");
+    if (syncScroll && editor && preview) return syncMarkdownPanes(editor, preview);
+  }, [syncScroll, note.id]);
+  const links = useMemo(
+    () => (notes && onOpenNote ? noteLinkIndex(notes, note) : null),
+    [notes, note, onOpenNote]
+  );
   const debouncedContent = useAdaptiveDebounce(note.content || "", 150, 600, 1200);
   const deferredContent = useDeferredValue(debouncedContent);
 
@@ -184,11 +224,44 @@ function Preview({ note, showLineNumbers = false }: PreviewProps) {
     () => ({
       code: MemoizedCodeBlock,
       img: MemoizedImg,
+      a: ({ href, children, node: _node, ...props }) => {
+        if (!links || !onOpenNote || !href?.startsWith(NOTE_LINK_PREFIX))
+          return (
+            <a {...props} href={href}>
+              {children}
+            </a>
+          );
+        let title: string;
+        try {
+          title = decodeURIComponent(href.slice(NOTE_LINK_PREFIX.length));
+        } catch {
+          return <span>{children}</span>;
+        }
+        const target = links.targets.get(title);
+        if (!target) {
+          const reason = target === null ? "同名笔记，请使用唯一标题" : "未找到对应笔记";
+          return (
+            <span className="note-link-missing" title={reason}>
+              {children}（{target === null ? "重名" : "未找到"}）
+            </span>
+          );
+        }
+        return (
+          <button
+            type="button"
+            className="note-link"
+            title={`打开笔记「${title}」`}
+            onClick={() => onOpenNote(target.id)}
+          >
+            {children}
+          </button>
+        );
+      },
     }),
-    []
+    [links, onOpenNote]
   );
 
-  const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
+  const remarkPlugins = useMemo(() => [remarkGfm, remarkMath, remarkNoteLinks], []);
   const rehypePlugins = useMemo<React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>(
     () => [rehypeRaw, [rehypeSanitize, sanitizeSchema], rehypeKatex],
     []
@@ -197,9 +270,22 @@ function Preview({ note, showLineNumbers = false }: PreviewProps) {
   return (
     <PreviewConfigContext.Provider value={config}>
       <div className="preview-pane flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden print-area">
-        <div className="preview-scroll flex-1 min-w-0 min-h-0 overflow-auto scrollbar-thin">
+        <div
+          ref={scrollRef}
+          className="preview-scroll flex-1 min-w-0 min-h-0 overflow-auto scrollbar-thin"
+        >
           <div className="preview-reading-surface">
             <div className="preview-kicker">Preview</div>
+            {links && links.backlinks.length > 0 && (
+              <details className="note-backlinks">
+                <summary>引用这篇笔记 · {links.backlinks.length}</summary>
+                {links.backlinks.map(item => (
+                  <button type="button" key={item.id} onClick={() => onOpenNote?.(item.id)}>
+                    {item.title || "未命名笔记"}
+                  </button>
+                ))}
+              </details>
+            )}
             <div className="prose prose-sm max-w-none">
               <ReactMarkdown
                 remarkPlugins={remarkPlugins}
@@ -221,6 +307,9 @@ export default memo(Preview, (prevProps, nextProps) => {
     prevProps.note.id === nextProps.note.id &&
     prevProps.note.content === nextProps.note.content &&
     prevProps.note.updatedAt === nextProps.note.updatedAt &&
-    prevProps.showLineNumbers === nextProps.showLineNumbers
+    prevProps.showLineNumbers === nextProps.showLineNumbers &&
+    prevProps.syncScroll === nextProps.syncScroll &&
+    prevProps.notes === nextProps.notes &&
+    prevProps.onOpenNote === nextProps.onOpenNote
   );
 });

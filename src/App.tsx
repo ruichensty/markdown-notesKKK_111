@@ -64,6 +64,8 @@ import { applyAccent } from "./constants/accents";
 import { BUILT_IN_QUICK_PROMPTS } from "./constants/aiPrompts";
 import { ReviewWorkflow } from "@components/ReviewWorkflow";
 import { LoginPage } from "@components/LoginPage";
+import { NoteTabs } from "@components/NoteTabs";
+import { useNoteTabs } from "@hooks/useNoteTabs";
 import { shouldShowDemoLogin } from "@utils/loginPreferences";
 import {
   resolveReviewEvidence,
@@ -163,7 +165,13 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
   );
 
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
-  const [viewMode, setViewMode] = useState<ViewMode>("home");
+  const [previousMobile, setPreviousMobile] = useState(isMobile);
+  if (previousMobile !== isMobile) {
+    setPreviousMobile(isMobile);
+    setSidebarOpen(!isMobile);
+  }
+  const [preferredView, setViewMode] = useState<ViewMode>("home");
+  const viewMode = isMobile && preferredView === "split" ? "editor" : preferredView;
   const [showSettings, setShowSettings] = useState(false);
   const [aiWorkspaceOpen, setAiWorkspaceOpen] = useState(false);
   const [workflowOpen, setWorkflowOpen] = useState(false);
@@ -242,6 +250,9 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
     purgeNote,
     emptyTrash,
   } = useNotes(null, settings.autoSave);
+  const activeTabId =
+    viewMode !== "home" && currentNote && !currentNote.deletedAt ? currentNote.id : null;
+  const { tabs, close: closeTab } = useNoteTabs(allNotes, activeTabId);
 
   const {
     folders,
@@ -670,8 +681,12 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
           }
         }
 
+        editorRef.current?.flushDraft();
         const newNote = createNote({ title, content, folderIds });
-        setViewMode("split");
+        setViewMode(isMobile ? "editor" : "split");
+        setWorkflowOpen(false);
+        setAiWorkspaceOpen(false);
+        if (isMobile) setSidebarOpen(false);
         showToast("新笔记已创建", "success");
 
         if (content) {
@@ -688,7 +703,7 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
         }, 500);
       }
     },
-    [templates, createNote, updateNote, showToast, handleStorageError]
+    [templates, createNote, updateNote, showToast, handleStorageError, isMobile]
   );
 
   const handleNewNoteFromPicker = useCallback(
@@ -734,6 +749,8 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
 
   const handleNoteSelect = useCallback(
     (id: string) => {
+      editorRef.current?.flushDraft();
+      setSearchRequest(null);
       setEvidenceRequest(null);
       setCurrentNoteId(id);
       if (isMobile) {
@@ -825,6 +842,7 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
   );
 
   const handleGoHome = useCallback(() => {
+    editorRef.current?.flushDraft();
     setCurrentNoteId(null);
     setViewMode("home");
     if (
@@ -839,11 +857,44 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
   const handleOpenInEditor = useCallback(
     (id: string, query?: string) => {
       handleNoteSelect(id);
-      setViewMode(isMobile ? "editor" : "split");
+      setViewMode(mode => (isMobile ? "editor" : mode === "home" || query ? "split" : mode));
       setSearchRequest(query ? { noteId: id, query, token: ++searchTokenRef.current } : null);
     },
     [handleNoteSelect, isMobile]
   );
+
+  const selectTab = useCallback(
+    (id: string) => {
+      if (id === activeTabId) return;
+      editorRef.current?.flushDraft();
+      setSearchRequest(null);
+      setEvidenceRequest(null);
+      setCurrentNoteId(id);
+      if (isMobile) setSidebarOpen(false);
+      setViewMode(mode => (mode === "home" ? (isMobile ? "editor" : "split") : mode));
+    },
+    [activeTabId, isMobile, setCurrentNoteId]
+  );
+
+  const closeNoteTab = (id: string) => {
+    const next = closeTab(id);
+    if (activeTabId !== id) return;
+    if (next) selectTab(next);
+    else handleGoHome();
+    if (!settings.autoSave && (editorDirty || saveStatus === "dirty")) {
+      showToast("草稿仍在当前窗口中，可按 Ctrl+S 保存全部修改", "info");
+    }
+  };
+
+  const toggleShortcut = (key: "favoriteNoteIds" | "pinnedNoteIds") => {
+    if (!activeTabId) return;
+    const ids = settings[key];
+    updateSettings({
+      [key]: ids.includes(activeTabId)
+        ? ids.filter(id => id !== activeTabId)
+        : [activeTabId, ...ids],
+    });
+  };
 
   const handleStartNewNote = useCallback(() => {
     if (templates.length > 0) {
@@ -1026,6 +1077,8 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
 
   const handlePaletteSelectNote = useCallback(
     (id: string) => {
+      setAiWorkspaceOpen(false);
+      setWorkflowOpen(false);
       setSelectedFolderId(null);
       handleNoteSelect(id);
       if (viewMode === "home") setViewMode(isMobile ? "editor" : "split");
@@ -1226,15 +1279,7 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
     {
       key: "s",
       ctrlKey: true,
-      handler: () => {
-        if (currentNote) {
-          void saveNow()
-            .then(saved => {
-              if (saved) showToast("笔记已保存", "success");
-            })
-            .catch(() => {});
-        }
-      },
+      handler: handleEditorSave,
       preventDefault: true,
     },
     {
@@ -1279,7 +1324,14 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
       ctrlKey: true,
       handler: () => {
         if (!currentNote) return;
-        const next = viewMode === "editor" ? "split" : viewMode === "split" ? "preview" : "editor";
+        const next =
+          viewMode === "editor"
+            ? isMobile
+              ? "preview"
+              : "split"
+            : viewMode === "split"
+              ? "preview"
+              : "editor";
         setViewMode(next);
       },
       preventDefault: true,
@@ -1377,6 +1429,8 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
           >
             <NoteList
               notes={notes}
+              pinnedNoteIds={settings.pinnedNoteIds}
+              favoriteNoteIds={settings.favoriteNoteIds}
               activeNoteId={
                 workflowOpen
                   ? workflowNoteId
@@ -1501,6 +1555,22 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
               审核工作流
             </button>
           </div>
+          {!aiWorkspaceOpen && !workflowOpen && tabs.length > 0 && (
+            <NoteTabs
+              tabs={tabs}
+              activeId={activeTabId}
+              onSelect={selectTab}
+              onClose={closeNoteTab}
+              onNew={handleStartNewNote}
+              favorite={!!activeTabId && settings.favoriteNoteIds.includes(activeTabId)}
+              pinned={!!activeTabId && settings.pinnedNoteIds.includes(activeTabId)}
+              onFavorite={() => toggleShortcut("favoriteNoteIds")}
+              onPin={() => toggleShortcut("pinnedNoteIds")}
+              split={viewMode === "split"}
+              sync={settings.syncMarkdownScroll}
+              onSync={() => updateSettings({ syncMarkdownScroll: !settings.syncMarkdownScroll })}
+            />
+          )}
           <div
             id="review-workspace"
             role="tabpanel"
@@ -1542,8 +1612,9 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
                 onNoteSelect={handleOpenInEditor}
                 layout={settings.homeLayout}
               />
-            ) : currentNote ? (
+            ) : currentNote && !currentNote.deletedAt ? (
               <div
+                key={currentNote.id}
                 className={`notes-panes flex-1 flex min-w-0 min-h-0 overflow-hidden${viewMode === "split" ? " notes-panes--split" : ""}`}
               >
                 {(viewMode === "editor" || viewMode === "split") && (
@@ -1597,7 +1668,13 @@ function AppContent({ fromLogin }: { fromLogin: boolean }) {
                       </div>
                     }
                   >
-                    <Preview note={currentNote} showLineNumbers={settings.showLineNumbers} />
+                    <Preview
+                      note={currentNote}
+                      showLineNumbers={settings.showLineNumbers}
+                      syncScroll={viewMode === "split" && settings.syncMarkdownScroll}
+                      notes={allNotes}
+                      onOpenNote={selectTab}
+                    />
                   </Suspense>
                 )}
               </div>

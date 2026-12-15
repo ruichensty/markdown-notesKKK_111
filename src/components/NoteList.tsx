@@ -19,6 +19,8 @@ import { ConfirmDialog } from "./ConfirmDialog";
 
 interface NoteListProps {
   notes: Note[];
+  favoriteNoteIds?: string[];
+  pinnedNoteIds?: string[];
   activeNoteId: string | null;
   onNoteSelect: (id: string, query?: string) => void;
   onNewNote: (folderIds?: string[]) => void;
@@ -63,6 +65,8 @@ function EmptyNotes() {
 
 function NoteList({
   notes,
+  favoriteNoteIds = [],
+  pinnedNoteIds = [],
   activeNoteId,
   onNoteSelect,
   onNewNote,
@@ -127,6 +131,14 @@ function NoteList({
   );
 
   const { show: showContextMenu } = useContextMenu();
+  const shortcuts = useMemo(() => {
+    const byId = new Map(notes.map(note => [note.id, note]));
+    const ids = [...new Set([...pinnedNoteIds, ...favoriteNoteIds])];
+    return ids.flatMap(id => {
+      const note = byId.get(id);
+      return note ? [note] : [];
+    });
+  }, [notes, pinnedNoteIds, favoriteNoteIds]);
   const outlineContent = useMemo(
     () => notes.find(n => n.id === activeNoteId)?.content ?? "",
     [notes, activeNoteId]
@@ -518,6 +530,45 @@ function NoteList({
       )}
 
       <div className="sidebar-content scrollbar-thin">
+        {activeTab === "notes" &&
+          !searchQuery &&
+          !selectedFolder &&
+          !selectionMode &&
+          shortcuts.length > 0 && (
+            <details className="note-shortcuts" open>
+              <summary>置顶与收藏 · {shortcuts.length}</summary>
+              {shortcuts.map(note => (
+                <button
+                  key={note.id}
+                  type="button"
+                  title={note.title}
+                  aria-current={activeNoteId === note.id ? "page" : undefined}
+                  onClick={() => onNoteSelect(note.id)}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-label={pinnedNoteIds.includes(note.id) ? "置顶" : "收藏"}
+                  >
+                    <path
+                      d={
+                        pinnedNoteIds.includes(note.id)
+                          ? "M8 3h8m-7 0v7l-4 4v1h14v-1l-4-4V3m-3 12v6"
+                          : "m12 3 2.8 5.8 6.4 1-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-1Z"
+                      }
+                    />
+                  </svg>
+                  <span>{note.title.trim() || "未命名笔记"}</span>
+                </button>
+              ))}
+            </details>
+          )}
         {activeTab === "outline" ? (
           <OutlineView headings={headings} currentLine={0} onJumpToLine={handleJumpToLine} />
         ) : searchQuery && isSearchPending ? (
@@ -740,6 +791,8 @@ function NoteList({
 export default memo(NoteList, (prevProps, nextProps) => {
   return (
     sameNotes(prevProps.notes, nextProps.notes) &&
+    prevProps.favoriteNoteIds === nextProps.favoriteNoteIds &&
+    prevProps.pinnedNoteIds === nextProps.pinnedNoteIds &&
     prevProps.activeNoteId === nextProps.activeNoteId &&
     prevProps.getFormattedDate === nextProps.getFormattedDate &&
     prevProps.onNoteSelect === nextProps.onNoteSelect &&

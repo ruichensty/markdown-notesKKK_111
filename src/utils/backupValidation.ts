@@ -84,6 +84,7 @@ function jsonValue(value: unknown, depth = 0): void {
 function validateSettings(value: unknown): RecordValue {
   const settings = record(value, "settings.value");
   const booleanKeys = new Set([
+    "syncMarkdownScroll",
     "autoSave",
     "showLineNumbers",
     "focusMode",
@@ -146,9 +147,10 @@ function validateSettings(value: unknown): RecordValue {
           settings.fontSize <= 96),
       "settings.fontSize"
     );
-  if (settings.expandedFolders !== undefined)
-    for (const entry of list(settings.expandedFolders, "expandedFolders"))
-      id(entry, "expandedFolders.id");
+  for (const key of ["expandedFolders", "pinnedNoteIds", "favoriteNoteIds"]) {
+    if (settings[key] !== undefined)
+      for (const entry of list(settings[key], key)) id(entry, `${key}.id`);
+  }
   if (settings.aiAvatarCustomImageId != null)
     id(settings.aiAvatarCustomImageId, "aiAvatarCustomImageId");
   if (settings.aiWidgetPos != null) {
